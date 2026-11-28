@@ -101,3 +101,41 @@ The embedding model loads on the first PDF ingestion and stays cached for the li
 - `GET /api/threads/{thread_id}`
 - `POST /api/threads/{thread_id}/pdf`
 - `POST /api/threads/{thread_id}/messages`
+
+## Deploy frontend and backend
+
+The backend is configured as a Render Blueprint in `render.yaml`. Push this
+project to GitHub, then create a Blueprint in Render from the repository. If
+`RAG_Chatbot` is the repository root, leave Render's Root Directory blank. If
+the project is a subfolder in the repository, set Root Directory to
+`RAG_Chatbot`.
+
+When Render prompts for Blueprint environment values, set:
+
+- `GROQ_API_KEY`: your Groq API key.
+- `FRONTEND_ORIGINS`: the exact Vercel origin, for example
+  `https://your-project.vercel.app` (no trailing slash). You can fill this in
+  after the first Vercel deployment and redeploy the backend.
+- `ALPHA_VANTAGE_API_KEY`: optional; add it in Render if you use stock lookup.
+
+Render uses the health check at `/api/health`. The service start and build
+commands are defined in `render.yaml` and use the committed `uv.lock` file.
+
+For Vercel, import the same repository and set the project Root Directory to
+`frontend` (or `RAG_Chatbot/frontend` if the repository contains this project
+as a subfolder). The included `frontend/vercel.json` sets the build command and
+output folder. Add this Vercel environment variable, replacing the example
+with your Render service URL and omitting the trailing slash:
+
+```env
+VITE_API_URL=https://your-api.onrender.com
+```
+
+Redeploy Vercel after adding or changing this variable. The API key belongs
+only in Render; never put it in a `VITE_` variable. For local frontend
+development, leave `VITE_API_URL` unset so Vite uses its `/api` proxy.
+
+The conversation database is SQLite on Render's local filesystem, which is
+ephemeral by default. Attach a persistent disk and configure the database path
+before relying on conversation history across service restarts. Uploaded PDF
+indexes are kept in memory and must be uploaded again after a backend restart.

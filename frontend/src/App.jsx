@@ -34,8 +34,10 @@ const themes = [
   { id: "charcoal", name: "Charcoal & Gold", description: "Plain black with a gold accent." },
 ];
 
+const API_URL = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+
 async function api(path, options = {}) {
-  const response = await fetch(`/api${path}`, options);
+  const response = await fetch(`${API_URL}/api${path}`, options);
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new Error(body.detail || `Request failed (${response.status})`);
@@ -307,7 +309,7 @@ function App() {
             </svg>
             <span>LinkedIn</span>
           </a>
-          <a className="sidebar-action" href="/api/resume" download>
+          <a className="sidebar-action" href={`${API_URL}/api/resume`} download>
             <Download size={18} />
             <span>Download resume</span>
           </a>
