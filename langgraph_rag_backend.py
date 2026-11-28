@@ -68,7 +68,7 @@ def _get_qdrant_client():
 
 
 def _ensure_qdrant_collection() -> None:
-    from qdrant_client.models import Distance, VectorParams
+    from qdrant_client.models import Distance, PayloadSchemaType, VectorParams
 
     client = _get_qdrant_client()
     if not client.collection_exists(_QDRANT_COLLECTION):
@@ -76,6 +76,12 @@ def _ensure_qdrant_collection() -> None:
             collection_name=_QDRANT_COLLECTION,
             vectors_config=VectorParams(size=384, distance=Distance.COSINE),
         )
+    client.create_payload_index(
+        collection_name=_QDRANT_COLLECTION,
+        field_name="thread_id",
+        field_schema=PayloadSchemaType.KEYWORD,
+        wait=True,
+    )
 
 
 def _thread_qdrant_filter(thread_id: str):
