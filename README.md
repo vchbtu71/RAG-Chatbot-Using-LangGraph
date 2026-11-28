@@ -20,6 +20,7 @@ chatbot_by_rag/
 - Node.js 20.19+ and npm
 - A Groq API key
 - A Qdrant Cloud URL and database API key for PDF upload and search
+- A Tavily API key for web search
 
 Create a `.env` file in this directory:
 
@@ -27,6 +28,7 @@ Create a `.env` file in this directory:
 GROQ_API_KEY=your_groq_api_key
 QDRANT_URL=https://your-cluster.region.cloud.qdrant.io:6333
 QDRANT_API_KEY=your_qdrant_database_api_key
+TAVILY_API_KEY=your_tavily_api_key
 ```
 
 The Alpha Vantage key is optional unless you want to use stock lookup. Qdrant
@@ -119,6 +121,7 @@ When Render prompts for Blueprint environment values, set:
 - `GROQ_API_KEY`: your Groq API key.
 - `QDRANT_URL`: the database URL for your Qdrant Cloud cluster.
 - `QDRANT_API_KEY`: a database access key for that cluster (not a Cloud Management key).
+- `TAVILY_API_KEY`: your Tavily key for web search.
 - `FRONTEND_ORIGINS`: the exact Vercel origin, for example
   `https://your-project.vercel.app` (no trailing slash). You can fill this in
   after the first Vercel deployment and redeploy the backend.
