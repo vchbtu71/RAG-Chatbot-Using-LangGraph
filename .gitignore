@@ -16,3 +16,4 @@ chatbot.db
 chatbot.db-shm
 chatbot.db-wal
 .data/
+.uv-cache/

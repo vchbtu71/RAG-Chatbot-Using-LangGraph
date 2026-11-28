@@ -11,3 +11,7 @@ services:
         sync: false
       - key: FRONTEND_ORIGINS
         sync: false
+      - key: QDRANT_URL
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false

@@ -3,10 +3,11 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
-import tempfile
+from io import BytesIO
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Any, Dict, Optional, TypedDict
+from typing import Annotated, Optional, TypedDict
+from uuid import uuid4
 
 import requests
 from dotenv import load_dotenv
@@ -14,10 +15,7 @@ from dotenv import load_dotenv
 from langchain_groq import ChatGroq
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_community.tools import DuckDuckGoSearchRun
-from langchain_community.vectorstores import FAISS
-
+from langchain_core.documents import Document
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
@@ -25,6 +23,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
+from pypdf import PdfReader
 
 
 load_dotenv()
@@ -40,34 +39,88 @@ llm = ChatGroq(
     temperature=0,
 )
 
-@lru_cache(maxsize=1)
-def _get_embeddings():
-    """Load the local embedding model only when the first PDF is ingested."""
-    from langchain_huggingface import HuggingFaceEmbeddings
-
-    return HuggingFaceEmbeddings(
-        model_name="sentence-transformers/all-MiniLM-L6-v2"
-    )
-
-
-# -------------------
-# 2. PDF retriever store (per thread)
-# -------------------
-
-_THREAD_RETRIEVERS: Dict[str, Any] = {}
-_THREAD_METADATA: Dict[str, dict] = {}
+_QDRANT_COLLECTION = os.getenv("QDRANT_COLLECTION", "rag-chatbot-documents")
+_QDRANT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+_THREAD_METADATA: dict[str, dict] = {}
 _ROOT = Path(__file__).resolve().parent
 _RESUME_PATH = _ROOT / "frontend" / "public" / "Vivek_AI_Enginner.pdf"
 _RESUME_TEXT: Optional[str] = None
 
 
-def _get_retriever(thread_id: Optional[str]):
-    """Fetch the retriever for a thread if available."""
-    if thread_id and thread_id in _THREAD_RETRIEVERS:
-        return _THREAD_RETRIEVERS[thread_id]
+@lru_cache(maxsize=1)
+def _get_qdrant_client():
+    """Connect lazily so chat startup does not depend on Qdrant being configured."""
+    url = os.getenv("QDRANT_URL", "").strip()
+    api_key = os.getenv("QDRANT_API_KEY", "").strip()
+    if not url or not api_key:
+        raise RuntimeError("QDRANT_URL and QDRANT_API_KEY must be configured to use PDF search.")
 
-    return None
+    from qdrant_client import QdrantClient
 
+    return QdrantClient(
+        url=url,
+        api_key=api_key,
+        cloud_inference=True,
+        timeout=45,
+    )
+
+
+def _ensure_qdrant_collection() -> None:
+    from qdrant_client.models import Distance, VectorParams
+
+    client = _get_qdrant_client()
+    if not client.collection_exists(_QDRANT_COLLECTION):
+        client.create_collection(
+            collection_name=_QDRANT_COLLECTION,
+            vectors_config=VectorParams(size=384, distance=Distance.COSINE),
+        )
+
+
+def _thread_qdrant_filter(thread_id: str):
+    from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+    return Filter(
+        must=[FieldCondition(key="thread_id", match=MatchValue(value=str(thread_id)))]
+    )
+
+
+def _load_thread_metadata(thread_id: str) -> dict:
+    thread_id = str(thread_id)
+    if thread_id in _THREAD_METADATA:
+        return _THREAD_METADATA[thread_id]
+
+    try:
+        client = _get_qdrant_client()
+        if not client.collection_exists(_QDRANT_COLLECTION):
+            _THREAD_METADATA[thread_id] = {}
+            return {}
+        records, _ = client.scroll(
+            collection_name=_QDRANT_COLLECTION,
+            scroll_filter=_thread_qdrant_filter(thread_id),
+            limit=1,
+            with_payload=True,
+            with_vectors=False,
+        )
+    except RuntimeError:
+        return {}
+
+    if not records:
+        _THREAD_METADATA[thread_id] = {}
+        return {}
+
+    payload = records[0].payload or {}
+    metadata = {
+        "filename": payload.get("filename", "Uploaded PDF"),
+        "documents": payload.get("document_pages", 0),
+        "chunks": payload.get("document_chunks", 0),
+    }
+    _THREAD_METADATA[thread_id] = metadata
+    return metadata
+
+
+# -------------------
+# 2. PDF retrieval
+# -------------------
 
 def _get_resume_text() -> Optional[str]:
     """Read and cache the short shared resume without needing embeddings."""
@@ -76,8 +129,10 @@ def _get_resume_text() -> Optional[str]:
         return _RESUME_TEXT
     if not _RESUME_PATH.is_file():
         return None
-    pages = PyPDFLoader(str(_RESUME_PATH)).load()
-    _RESUME_TEXT = "\n\n".join(page.page_content.strip() for page in pages if page.page_content.strip())
+    pages = PdfReader(str(_RESUME_PATH)).pages
+    _RESUME_TEXT = "\n\n".join(
+        text for page in pages if (text := (page.extract_text() or "").strip())
+    )
     return _RESUME_TEXT or None
 
 
@@ -135,74 +190,87 @@ def ingest_pdf(
     filename: Optional[str] = None
 ) -> dict:
     """
-    Build a FAISS retriever for the uploaded PDF
-    and store it for the thread.
+    Store a PDF's chunks in Qdrant using Qdrant Cloud Inference.
     """
 
     if not file_bytes:
         raise ValueError("No bytes received for ingestion.")
 
-    with tempfile.NamedTemporaryFile(
-        delete=False,
-        suffix=".pdf"
-    ) as temp_file:
+    thread_id = str(thread_id)
+    safe_filename = Path(filename or "Uploaded PDF").name
+    pages = PdfReader(BytesIO(file_bytes)).pages
+    docs = [
+        Document(page_content=text, metadata={"page": page_number})
+        for page_number, page in enumerate(pages, start=1)
+        if (text := (page.extract_text() or "").strip())
+    ]
+    if not docs:
+        raise ValueError("Could not extract readable text from this PDF.")
 
-        temp_file.write(file_bytes)
-        temp_path = temp_file.name
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=1000,
+        chunk_overlap=200,
+        separators=["\n\n", "\n", " ", ""],
+    )
+    chunks = splitter.split_documents(docs)
+    _ensure_qdrant_collection()
 
-    try:
-        loader = PyPDFLoader(temp_path)
-        docs = loader.load()
+    from qdrant_client.models import Document as QdrantDocument, PointStruct
 
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=1000,
-            chunk_overlap=200,
-            separators=["\n\n", "\n", " ", ""]
+    client = _get_qdrant_client()
+    client.delete(
+        collection_name=_QDRANT_COLLECTION,
+        points_selector=_thread_qdrant_filter(thread_id),
+        wait=True,
+    )
+
+    for offset in range(0, len(chunks), 64):
+        points = [
+            PointStruct(
+                id=str(uuid4()),
+                vector=QdrantDocument(
+                    text=chunk.page_content,
+                    model=_QDRANT_EMBEDDING_MODEL,
+                ),
+                payload={
+                    **chunk.metadata,
+                    "thread_id": thread_id,
+                    "filename": safe_filename,
+                    "page_content": chunk.page_content,
+                    "document_pages": len(docs),
+                    "document_chunks": len(chunks),
+                },
+            )
+            for chunk in chunks[offset : offset + 64]
+        ]
+        client.upsert(
+            collection_name=_QDRANT_COLLECTION,
+            points=points,
+            wait=True,
         )
 
-        chunks = splitter.split_documents(docs)
-
-        vector_store = FAISS.from_documents(
-            chunks,
-            _get_embeddings()
-        )
-
-        retriever = vector_store.as_retriever(
-            search_type="similarity",
-            search_kwargs={"k": 4}
-        )
-
-        thread_id = str(thread_id)
-
-        _THREAD_RETRIEVERS[thread_id] = retriever
-
-        _THREAD_METADATA[thread_id] = {
-            "filename": filename or os.path.basename(temp_path),
-            "documents": len(docs),
-            "chunks": len(chunks),
-        }
-
-        return {
-            "filename": filename or os.path.basename(temp_path),
-            "documents": len(docs),
-            "chunks": len(chunks),
-        }
-
-    finally:
-
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
+    _THREAD_METADATA[thread_id] = {
+        "filename": safe_filename,
+        "documents": len(docs),
+        "chunks": len(chunks),
+    }
+    return {
+        "filename": safe_filename,
+        "documents": len(docs),
+        "chunks": len(chunks),
+    }
 
 
 # -------------------
 # 3. Tools
 # -------------------
 
-search_tool = DuckDuckGoSearchRun(
-    region="us-en"
-)
+@tool
+def web_search(query: str) -> str:
+    """Search the web for current information."""
+    from langchain_community.tools import DuckDuckGoSearchRun
+
+    return DuckDuckGoSearchRun(region="us-en").invoke(query)
 
 
 @tool
@@ -311,13 +379,29 @@ def rag_tool(
     context = []
     metadata = []
     source_files = []
-    thread_retriever = _get_retriever(thread_id)
-    if thread_retriever is not None:
-        source = _THREAD_METADATA.get(str(thread_id), {}).get("filename", "Uploaded PDF")
-        source_files.append(source)
-        for doc in thread_retriever.invoke(query):
-            context.append(f"Source: {source}\n{doc.page_content}")
-            metadata.append({**doc.metadata, "source_file": source})
+    if thread_id and _load_thread_metadata(str(thread_id)):
+        from qdrant_client.models import Document as QdrantDocument
+
+        result = _get_qdrant_client().query_points(
+            collection_name=_QDRANT_COLLECTION,
+            query=QdrantDocument(text=query, model=_QDRANT_EMBEDDING_MODEL),
+            query_filter=_thread_qdrant_filter(str(thread_id)),
+            limit=4,
+            with_payload=True,
+        )
+        for point in result.points:
+            payload = point.payload or {}
+            source = payload.get("filename", "Uploaded PDF")
+            page_content = payload.get("page_content", "")
+            if page_content:
+                context.append(f"Source: {source}\n{page_content}")
+                metadata.append({
+                    key: value
+                    for key, value in payload.items()
+                    if key not in {"thread_id", "filename", "page_content", "document_pages", "document_chunks"}
+                } | {"source_file": source})
+                if source not in source_files:
+                    source_files.append(source)
 
     if _is_resume_query(query):
         resume_text = _get_resume_text()
@@ -344,7 +428,7 @@ def rag_tool(
 
 
 tools = [
-    search_tool,
+    web_search,
     get_stock_price,
     calculator,
     rag_tool,
@@ -538,22 +622,28 @@ def thread_has_document(
     thread_id: str
 ) -> bool:
 
-    return str(thread_id) in _THREAD_RETRIEVERS
+    return bool(_load_thread_metadata(str(thread_id)))
 
 
 def thread_document_metadata(
     thread_id: str
 ) -> dict:
 
-    return _THREAD_METADATA.get(
-        str(thread_id),
-        {}
-    )
+    return _load_thread_metadata(str(thread_id))
 
 
 def delete_thread(thread_id: str) -> None:
-    """Delete a chat's saved checkpoints and in-memory PDF index."""
+    """Delete a chat's saved checkpoints and its Qdrant PDF vectors."""
     thread_id = str(thread_id)
     checkpointer.delete_thread(thread_id)
-    _THREAD_RETRIEVERS.pop(thread_id, None)
+    try:
+        client = _get_qdrant_client()
+        if client.collection_exists(_QDRANT_COLLECTION):
+            client.delete(
+                collection_name=_QDRANT_COLLECTION,
+                points_selector=_thread_qdrant_filter(thread_id),
+                wait=True,
+            )
+    except RuntimeError:
+        pass
     _THREAD_METADATA.pop(thread_id, None)

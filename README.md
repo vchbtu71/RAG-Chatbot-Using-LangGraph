@@ -1,6 +1,6 @@
 # LangGraph RAG Chatbot
 
-A document question-answering chatbot with a React interface, a FastAPI service, LangGraph tools, FAISS retrieval, Hugging Face embeddings, and Groq chat completion.
+A document question-answering chatbot with a React interface, a FastAPI service, LangGraph tools, Qdrant Cloud retrieval and inference, and Groq chat completion.
 
 ## Project layout
 
@@ -19,16 +19,20 @@ chatbot_by_rag/
 - Python 3.12+
 - Node.js 20.19+ and npm
 - A Groq API key
-- Internet access for Groq requests and the first download of the embedding model
+- A Qdrant Cloud URL and database API key for PDF upload and search
 
 Create a `.env` file in this directory:
 
 ```env
 GROQ_API_KEY=your_groq_api_key
-ALPHA_VANTAGE_API_KEY=your_alpha_vantage_api_key
+QDRANT_URL=https://your-cluster.region.cloud.qdrant.io:6333
+QDRANT_API_KEY=your_qdrant_database_api_key
 ```
 
-The Alpha Vantage key is optional unless you want to use stock lookup.
+The Alpha Vantage key is optional unless you want to use stock lookup. Qdrant
+Cloud Inference must be enabled on the cluster. The app uses Qdrant's hosted
+`sentence-transformers/all-MiniLM-L6-v2` model, so it does not download or run
+the local PyTorch embedding model on Render.
 
 ## Install
 
@@ -87,11 +91,11 @@ Open `http://localhost:8000`.
 
 1. The React app sends chat, PDF upload, and conversation-history requests to FastAPI.
 2. FastAPI passes chat requests to the LangGraph backend and sends PDF bytes to `ingest_pdf`.
-3. PDF ingestion extracts text, splits it into chunks, creates embeddings, and builds a FAISS retriever for that chat.
+3. PDF ingestion extracts text, splits it into chunks, and stores them in Qdrant with cloud-side embeddings scoped to that chat.
 4. LangGraph selects PDF retrieval, web search, calculator, or stock lookup as needed.
 5. SQLite stores conversation checkpoints; FastAPI returns messages to React for display.
 
-The embedding model loads on the first PDF ingestion and stays cached for the life of the API process. FAISS document indexes currently stay in memory, so re-upload documents after restarting the API.
+Qdrant stores PDF vectors and text outside the Render process, so they remain available after a backend restart. Qdrant Cloud Inference creates query and document embeddings without loading the local PyTorch model on Render.
 
 ## API
 
@@ -113,13 +117,17 @@ the project is a subfolder in the repository, set Root Directory to
 When Render prompts for Blueprint environment values, set:
 
 - `GROQ_API_KEY`: your Groq API key.
+- `QDRANT_URL`: the database URL for your Qdrant Cloud cluster.
+- `QDRANT_API_KEY`: a database access key for that cluster (not a Cloud Management key).
 - `FRONTEND_ORIGINS`: the exact Vercel origin, for example
   `https://your-project.vercel.app` (no trailing slash). You can fill this in
   after the first Vercel deployment and redeploy the backend.
 - `ALPHA_VANTAGE_API_KEY`: optional; add it in Render if you use stock lookup.
 
 Render uses the health check at `/api/health`. The service start and build
-commands are defined in `render.yaml` and use the committed `uv.lock` file.
+commands are defined in `render.yaml` and use the committed `uv.lock` file. Enable
+Cloud Inference for the Qdrant cluster; the code uses Qdrant's hosted
+`sentence-transformers/all-MiniLM-L6-v2` model.
 
 For Vercel, import the same repository and set the project Root Directory to
 `frontend` (or `RAG_Chatbot/frontend` if the repository contains this project
@@ -138,4 +146,4 @@ development, leave `VITE_API_URL` unset so Vite uses its `/api` proxy.
 The conversation database is SQLite on Render's local filesystem, which is
 ephemeral by default. Attach a persistent disk and configure the database path
 before relying on conversation history across service restarts. Uploaded PDF
-indexes are kept in memory and must be uploaded again after a backend restart.
+vectors are stored in Qdrant and survive backend restarts.
