@@ -268,9 +268,42 @@ def ingest_pdf(
 @tool
 def web_search(query: str) -> str:
     """Search the web for current information."""
-    from langchain_community.tools import DuckDuckGoSearchRun
+    api_key = os.getenv("TAVILY_API_KEY", "").strip()
+    if not api_key:
+        return "Web search is unavailable: TAVILY_API_KEY is not configured."
 
-    return DuckDuckGoSearchRun(region="us-en").invoke(query)
+    try:
+        response = requests.post(
+            "https://api.tavily.com/search",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "query": query,
+                "search_depth": "basic",
+                "max_results": 5,
+                "include_answer": True,
+            },
+            timeout=20,
+        )
+        response.raise_for_status()
+        data = response.json()
+    except requests.RequestException as exc:
+        return f"Web search failed: {exc}"
+    except ValueError:
+        return "Web search failed: Tavily returned an invalid response."
+
+    results = []
+    answer = data.get("answer")
+    if answer:
+        results.append(f"Tavily summary: {answer}")
+    for result in data.get("results", []):
+        title = result.get("title", "Untitled result")
+        url = result.get("url", "")
+        content = result.get("content", "")
+        results.append(f"{title}\n{url}\n{content}")
+    return "\n\n".join(results) or "Tavily did not find relevant results."
 
 
 @tool
