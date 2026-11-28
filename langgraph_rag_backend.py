@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import logging
 from io import BytesIO
 from functools import lru_cache
 from pathlib import Path
@@ -27,6 +28,7 @@ from pypdf import PdfReader
 
 
 load_dotenv()
+_LOGGER = logging.getLogger(__name__)
 
 
 # -------------------
@@ -101,7 +103,12 @@ def _load_thread_metadata(thread_id: str) -> dict:
             with_payload=True,
             with_vectors=False,
         )
-    except RuntimeError:
+    except Exception as exc:
+        _LOGGER.warning(
+            "Could not load Qdrant metadata for thread %s (%s)",
+            thread_id,
+            type(exc).__name__,
+        )
         return {}
 
     if not records:
