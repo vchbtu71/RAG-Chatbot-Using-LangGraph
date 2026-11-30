@@ -37,7 +37,16 @@ const themes = [
 const API_URL = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
 
 async function api(path, options = {}) {
-  const response = await fetch(`${API_URL}/api${path}`, options);
+  let response;
+  try {
+    response = await fetch(`${API_URL}/api${path}`, options);
+  } catch {
+    const isLocal = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+    if (!API_URL && !isLocal) {
+      throw new Error("The API address is not configured. Set VITE_API_URL to your deployed backend URL, then redeploy the frontend.");
+    }
+    throw new Error("Could not reach the API. Check that the backend is running and that its URL and CORS settings are configured correctly.");
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new Error(body.detail || `Request failed (${response.status})`);

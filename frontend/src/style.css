@@ -5,6 +5,36 @@
 @media(max-width:760px){.sidebar{position:fixed;inset:0 auto 0 0;width:280px;transform:translateX(-102%);transition:transform .2s ease;box-shadow:15px 0 50px #0007}.sidebar-open{transform:translateX(0)}.sidebar-close{display:grid;width:28px;height:28px}.mobile-scrim{display:block;position:fixed;inset:0;z-index:4;border:0;background:#0009}.topbar{padding:0 15px}.menu-toggle{display:grid;width:29px;height:29px}.topbar-right{font-size:9px}.conversation-empty{justify-content:center}.welcome-block{margin:-8px auto 0}.welcome-block h1{font-size:46px;letter-spacing:-2.6px}.welcome-copy{font-size:11px}.suggestion-grid{flex-direction:column;max-width:360px;margin-top:25px}.suggestion-card{width:100%;height:55px;padding-bottom:11px}.suggestion-icon{top:10px}.suggestion-card .suggestion-arrow{top:20px}.composer-area,.message-list{width:calc(100% - 26px)}.composer-area{margin-bottom:9px}.composer-hint{display:none}.message-list{padding-top:22px}.scroll-bottom{display:grid;right:13px;bottom:104px}}
 @media(max-height:680px) and (min-width:761px){.welcome-block{transform:scale(.9)}.suggestion-grid{margin-top:23px}}
 
+/* Give large desktop canvases the same spacious proportions as the workspace mockup. */
+@media(min-width:1500px){
+  .sidebar{width:clamp(300px,17.7vw,454px);flex-basis:clamp(300px,17.7vw,454px);padding:32px 20px 18px}
+  .brand-row{height:54px;gap:17px;margin:0 10px 40px}
+  .brand-mark{width:52px;height:52px;border-radius:17px}.brand-mark svg{width:29px;height:29px}
+  .brand-name{font-size:30px;letter-spacing:-1.2px}
+  .new-chat{height:68px;margin:0 1px 44px;gap:18px;padding:0 19px;border-radius:15px;font-size:20px}.new-chat>svg{width:27px;height:27px}
+  .sidebar-label,.history-heading{font-size:14px;letter-spacing:1.7px;padding:0 16px}
+  .sidebar-nav-item{height:61px;gap:17px;padding:0 18px;margin-top:16px;border-radius:11px;font-size:18px}.sidebar-nav-item svg{width:27px;height:27px}
+  .history-heading{margin-top:54px;margin-bottom:18px}.history-count{font-size:16px}
+  .empty-history{padding:13px 16px;font-size:18px}.thread-item{height:53px;font-size:17px;padding:0 16px}
+  .sidebar-actions{gap:5px;margin-bottom:14px;padding-top:15px}.sidebar-action{min-height:54px;gap:15px;padding:0 13px;font-size:17px}.sidebar-action svg{width:30px;height:30px}
+  .sidebar-footer{padding:20px 6px 4px;gap:14px}.avatar{width:50px;height:50px;font-size:18px}.profile-copy strong{font-size:16px}.profile-copy span{font-size:14px}.online-dot{width:11px;height:11px}
+  .topbar{height:87px;flex-basis:87px;padding:0 46px}.topbar-right{font-size:14px}
+  .welcome-block{width:min(1000px,calc(100% - 60px));margin:-20px auto 0}
+  .welcome-eyebrow{font-size:14px;letter-spacing:2.5px;gap:19px}.eyebrow-line{width:42px}
+  .welcome-block h1{margin:37px 0 22px;font-size:clamp(76px,5.2vw,112px);letter-spacing:-6px}
+  .welcome-copy{font-size:20px;line-height:1.85}
+  .suggestion-grid{gap:17px;margin-top:61px}.suggestion-card{width:305px;height:129px;padding:0 21px 21px;border-radius:17px;font-size:16px}
+  .suggestion-icon{left:21px;top:17px;width:52px;height:52px;border-radius:15px}.suggestion-icon svg{width:29px;height:29px}
+  .suggestion-go{right:16px;top:17px;width:41px;height:41px;border-radius:12px}.suggestion-go svg{width:23px;height:23px}
+  .composer-area,.message-list{width:min(1330px,calc(100% - 64px))}.composer-area{margin-bottom:20px}
+  .composer{border-radius:23px}.composer textarea{min-height:91px;max-height:190px;padding:27px 26px 11px;font-size:20px}
+  .composer-toolbar{height:67px;padding:0 16px 14px 21px}.composer-tools{gap:15px}.attach-button{width:46px;height:46px}.attach-button svg{width:29px;height:29px}
+  .composer-hint{font-size:14px}.send-button{width:48px;height:48px;border-radius:14px}.send-button svg{width:31px;height:31px}
+  .composer-disclaimer{margin-top:14px;font-size:14px}.document-pill,.file-preview{height:51px;gap:14px;padding:0 16px;margin-bottom:14px;border-radius:12px;font-size:15px}
+  .document-pill>span:first-of-type,.file-preview>span{max-width:390px}.document-pill>svg:first-child,.file-preview>svg{width:26px;height:26px}.error-banner{min-height:56px;padding:10px 16px;margin-bottom:13px;border-radius:12px;font-size:15px}
+  .message-list{padding:49px 0 39px}.message-row{gap:22px;margin-bottom:40px}.message-avatar{width:47px;height:47px;flex-basis:47px;font-size:17px}.message-author{font-size:16px;margin-bottom:12px}.message-content{font-size:20px}
+}
+
 /* Theme palettes and the theme selector. */
 html[data-theme="crimson"]{--page:#130b0c;--sidebar:#1b1112;--surface:#211516;--surface-raised:#291b1c;--surface-hover:#332324;--text-main:#f2e9e6;--text-soft:#c5b2ae;--text-dim:#897875;--theme-accent:#e4c274;--theme-accent-2:#c64c50;--theme-glow:rgba(159,44,45,.18);--theme-line:rgba(232,192,118,.14);--theme-on-accent:#241716}
 html[data-theme="ember"]{--page:#120d0b;--sidebar:#1b1310;--surface:#211714;--surface-raised:#2a1c17;--surface-hover:#38241d;--text-main:#f4ece8;--text-soft:#c7b4ad;--text-dim:#8e7c75;--theme-accent:#f39a77;--theme-accent-2:#ce7551;--theme-glow:rgba(203,94,63,.17);--theme-line:rgba(243,154,119,.15);--theme-on-accent:#281813}
