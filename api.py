@@ -31,13 +31,16 @@ MAX_PDF_BYTES = 25 * 1024 * 1024
 
 app = FastAPI(title="LangGraph RAG Chatbot", version="1.0.0")
 
+frontend_origins = [
+    origin.strip()
+    for origin in os.getenv("FRONTEND_ORIGINS", "").split(",")
+    if origin.strip()
+]
+frontend_origins.append("https://rag-chatbot-using-lang-graph.vercel.app")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        origin.strip()
-        for origin in os.getenv("FRONTEND_ORIGINS", "").split(",")
-        if origin.strip()
-    ],
+    allow_origins=list(dict.fromkeys(frontend_origins)),
     allow_methods=["*"],
     allow_headers=["*"],
 )
