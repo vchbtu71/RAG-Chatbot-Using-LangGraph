@@ -15,5 +15,6 @@ frontend/dist/
 chatbot.db
 chatbot.db-shm
 chatbot.db-wal
+evaluation.db*
 .data/
 .uv-cache/

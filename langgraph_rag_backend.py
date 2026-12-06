@@ -445,7 +445,7 @@ def rag_tool(
                     key: value
                     for key, value in payload.items()
                     if key not in {"thread_id", "filename", "page_content", "document_pages", "document_chunks"}
-                } | {"source_file": source})
+                } | {"source_file": source, "score": point.score})
                 if source not in source_files:
                     source_files.append(source)
 
@@ -549,6 +549,15 @@ def chat_node(
             "use the `rag_tool` and include the thread_id "
             f"`{thread_id}`. The owner's resume is available in every chat.\n\n"
 
+            "For questions about a company, its people, policies, rules, or "
+            "handbook-specific details, treat the uploaded PDF as the source of "
+            "truth even when the user does not explicitly mention the document. "
+            "Call `rag_tool` before answering. Answer these questions only from "
+            "the retrieved document context. If the requested detail is absent, "
+            "say the handbook does not specify it; do not fill gaps with general "
+            "knowledge, assumptions, or web search. Keep handbook answers concise "
+            "and do not add generic advice or examples not present in the document.\n\n"
+
             "You can use web search for current information, "
             "the stock price tool for stock information, "
             "and the calculator for arithmetic.\n\n"
@@ -586,6 +595,10 @@ def chat_node(
         messages,
         config=config
     )
+
+    # LangGraph checkpoints this message, so its ID remains stable in history.
+    if not response.id:
+        response.id = str(uuid4())
 
     return {
         "messages": [response]

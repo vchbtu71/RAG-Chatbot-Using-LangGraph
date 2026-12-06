@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import EvaluateAnswerButton from "./evaluation/components/EvaluateAnswerButton.jsx";
+import EvaluationPanel from "./evaluation/components/EvaluationPanel.jsx";
 import {
   ArrowDown,
   ArrowUp,
@@ -69,8 +71,9 @@ function normalizeAssistantMarkdown(content) {
 
 function App() {
   const [threads, setThreads] = useState([]);
-  const [threadId, setThreadId] = useState(() => crypto.randomUUID());
+  const [threadId, setThreadId] = useState(() => localStorage.getItem("nova-thread-id") || crypto.randomUUID());
   const [messages, setMessages] = useState([]);
+  const [evaluationAnswer, setEvaluationAnswer] = useState(null);
   const [draft, setDraft] = useState("");
   const [file, setFile] = useState(null);
   const [uploadedDocument, setUploadedDocument] = useState(null);
@@ -87,9 +90,22 @@ function App() {
 
   useEffect(() => {
     api("/threads")
-      .then(setThreads)
+      .then(async (availableThreads) => {
+        setThreads(availableThreads);
+        const savedThreadId = localStorage.getItem("nova-thread-id");
+        if (savedThreadId && availableThreads.some((thread) => thread.id === savedThreadId)) {
+          await openThread(savedThreadId);
+        } else if (savedThreadId) {
+          localStorage.removeItem("nova-thread-id");
+          setThreadId(crypto.randomUUID());
+        }
+      })
       .catch((reason) => setError(reason.message));
   }, []);
+
+  useEffect(() => {
+    localStorage.setItem("nova-thread-id", threadId);
+  }, [threadId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -117,6 +133,7 @@ function App() {
   }, [themeOpen]);
 
   async function openThread(id) {
+    setEvaluationAnswer(null);
     setThreadId(id);
     setError("");
     setFile(null);
@@ -137,6 +154,7 @@ function App() {
       const thread = await api("/threads", { method: "POST" });
       setThreadId(thread.id);
       setMessages([]);
+      setEvaluationAnswer(null);
       setUploadedDocument(null);
       setFile(null);
       setDraft("");
@@ -153,6 +171,7 @@ function App() {
       await api(`/threads/${id}`, { method: "DELETE" });
       setThreads((current) => current.filter((thread) => thread.id !== id));
       if (threadId === id) {
+        setEvaluationAnswer(null);
         setThreadId(crypto.randomUUID());
         setMessages([]);
         setUploadedDocument(null);
@@ -197,7 +216,12 @@ function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: userText }),
       });
-      setMessages([...nextMessages, { role: "assistant", content: result.answer }]);
+      setMessages([...nextMessages, {
+        role: "assistant",
+        content: result.answer,
+        answer_id: result.answer_id,
+        evaluation_available: result.evaluation_available,
+      }]);
 
       const refreshed = await api("/threads");
       setThreads(refreshed);
@@ -331,6 +355,7 @@ function App() {
         </div>
       </aside>
 
+      <div className={`chat-workspace ${evaluationAnswer ? "chat-workspace-evaluating" : ""}`}>
       <main className="main-panel">
         <header className="topbar">
           <button className="icon-button menu-toggle" aria-label="Open menu" onClick={() => setSidebarOpen(true)}><Menu size={19} /></button>
@@ -384,6 +409,12 @@ function App() {
                       </div>
                     ) : (
                       <div className="message-content">{message.content}</div>
+                    )}
+                    {message.role === "assistant" && (
+                      <EvaluateAnswerButton
+                        answerId={message.answer_id}
+                        onClick={() => setEvaluationAnswer({ answer_id: message.answer_id, content: message.content })}
+                      />
                     )}
                   </div>
                 </article>
@@ -441,6 +472,15 @@ function App() {
         </div>
         <button className="scroll-bottom" aria-label="Scroll to latest" onClick={() => bottomRef.current?.scrollIntoView({ behavior: "smooth" })}><ArrowDown size={15} /></button>
       </main>
+      {evaluationAnswer && (
+        <EvaluationPanel
+          key={`${threadId}:${evaluationAnswer.answer_id}`}
+          answer={evaluationAnswer}
+          conversationId={threadId}
+          onClose={() => setEvaluationAnswer(null)}
+        />
+      )}
+      </div>
     </div>
   );
 }

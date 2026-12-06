@@ -13,6 +13,8 @@ dependencies = [
     "langchain-text-splitters>=1.1.2",
     "langgraph>=1.2.11",
     "langgraph-checkpoint-sqlite>=3.1.1",
+    "ragas==0.4.4",
+    "fastembed>=0.7.1,<1.0",
     "pypdf>=6.19.0",
     "python-multipart>=0.0.20",
     "python-dotenv>=1.2.3",

@@ -108,6 +108,53 @@ Qdrant stores PDF vectors and text outside the Render process, so they remain av
 - `POST /api/threads/{thread_id}/pdf`
 - `POST /api/threads/{thread_id}/messages`
 
+## RAGAS answer evaluation
+
+The chatbot can evaluate an individual saved answer using the exact retrieved
+context snapshot captured during that answer's LangGraph run. Evaluation does
+not perform another search or change the chat answer. Each click creates a
+separate persistent run associated with its answer and conversation.
+
+### Metrics at a glance
+
+| Metric | Main question it answers | Needs a reference answer? |
+| --- | --- | --- |
+| Faithfulness | Are the answer's claims supported by retrieved context? | No |
+| Answer Relevancy | Does the answer address the user's question? | No |
+| Context Precision | Are relevant retrieved chunks ranked above irrelevant ones? | Yes |
+| Context Recall | Does retrieved context contain the information in the reference? | Yes |
+| Answer Correctness | Does the answer agree with the trusted reference? | Yes |
+
+If no reference is supplied, the last three metrics are marked unavailable
+with a null score; they are not assigned zero. The chatbot answer is never
+used as its own reference. Overall score is shown only when all five metrics
+have numeric results.
+
+### Reading the implementation
+
+Start with [`evaluation/README.md`](evaluation/README.md) for the complete
+step-by-step explanation and input fields for each metric. The implementation
+is divided by responsibility:
+
+1. [`evaluation/evaluation_metrics.py`](evaluation/evaluation_metrics.py) -
+   names the metrics and maps them to RAGAS implementations.
+2. [`evaluation/evaluation_service.py`](evaluation/evaluation_service.py) -
+   loads the saved answer snapshot, builds metric inputs, handles unavailable
+   and failed metrics, and coordinates a run.
+3. [`evaluation/ragas_evaluator.py`](evaluation/ragas_evaluator.py) -
+   configures the evaluator-only Groq LLM and embeddings, then calculates
+   individual scores.
+4. [`evaluation/persistence.py`](evaluation/persistence.py) - stores run
+   statuses and results so history survives refreshes and, with a persistent
+   database path, backend restarts.
+5. [`evaluation/routes.py`](evaluation/routes.py) - provides the evaluation
+   API used by the frontend.
+
+For live scoring, set `RAGAS_GROQ_API_KEY` or reuse `GROQ_API_KEY`. Optional
+settings are `RAGAS_GROQ_MODEL`, `RAGAS_EMBEDDING_MODEL`,
+`RAGAS_GROQ_BASE_URL`, and `RAGAS_GROQ_TEMPERATURE`. The evaluator uses local
+FastEmbed embeddings and does not replace the chatbot's configured models.
+
 ## Deploy frontend and backend
 
 The backend is configured as a Render Blueprint in `render.yaml`. Push this
@@ -148,5 +195,9 @@ development, leave `VITE_API_URL` unset so Vite uses its `/api` proxy.
 
 The conversation database is SQLite on Render's local filesystem, which is
 ephemeral by default. Attach a persistent disk and configure the database path
-before relying on conversation history across service restarts. Uploaded PDF
-vectors are stored in Qdrant and survive backend restarts.
+before relying on conversation history across service restarts. Evaluation
+snapshots, runs, and results use a separate SQLite database at
+`evaluation.db` by default; its filesystem is ephemeral by default too. Set
+`EVALUATION_DB_PATH` to a path on the attached persistent disk (for example,
+`/var/data/evaluation.db`) to keep evaluation history across backend restarts.
+Uploaded PDF vectors are stored in Qdrant and survive backend restarts.

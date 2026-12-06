@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import logging
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -12,6 +13,10 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field
+
+from evaluation.capture import capture_for_latest_answer
+from evaluation.persistence import list_answer_snapshots, save_answer_snapshot
+from evaluation.routes import router as evaluation_router
 
 from langgraph_rag_backend import (
     chatbot,
@@ -25,11 +30,13 @@ from langgraph_rag_backend import (
 
 
 ROOT = Path(__file__).resolve().parent
+_LOGGER = logging.getLogger(__name__)
 FRONTEND_DIST = ROOT / "frontend" / "dist"
 RESUME_FILE = ROOT / "frontend" / "public" / "Vivek_AI_Enginner.pdf"
 MAX_PDF_BYTES = 25 * 1024 * 1024
 
 app = FastAPI(title="LangGraph RAG Chatbot", version="1.0.0")
+app.include_router(evaluation_router)
 
 frontend_origins = [
     origin.strip()
@@ -132,11 +139,22 @@ def create_thread() -> dict[str, str]:
 @app.get("/api/threads/{thread_id}")
 def get_thread(thread_id: str) -> dict[str, Any]:
     messages = []
+    snapshots = {
+        snapshot.answer_id: snapshot
+        for snapshot in list_answer_snapshots(thread_id)
+    }
     for message in _thread_state(thread_id):
         if isinstance(message, HumanMessage):
             messages.append({"role": "user", "content": _content_text(message.content)})
         elif isinstance(message, AIMessage) and message.content:
-            messages.append({"role": "assistant", "content": _content_text(message.content)})
+            answer_id = message.id
+            snapshot = snapshots.get(answer_id) if answer_id else None
+            messages.append({
+                "role": "assistant",
+                "content": _content_text(message.content),
+                "answer_id": answer_id,
+                "evaluation_available": bool(snapshot and snapshot.contexts),
+            })
 
     return {
         "id": thread_id,
@@ -176,7 +194,7 @@ async def upload_pdf(thread_id: str, file: UploadFile = File(...)) -> dict[str, 
 
 
 @app.post("/api/threads/{thread_id}/messages")
-async def send_message(thread_id: str, request: ChatRequest) -> dict[str, str]:
+async def send_message(thread_id: str, request: ChatRequest) -> dict[str, Any]:
     message_text = request.message.strip()
     if not message_text:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
@@ -190,14 +208,13 @@ async def send_message(thread_id: str, request: ChatRequest) -> dict[str, str]:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"The assistant could not respond: {exc}") from exc
 
-    answer = next(
-        (
-            _content_text(message.content)
-            for message in reversed(result.get("messages", []))
-            if isinstance(message, AIMessage) and message.content
-        ),
-        "I couldn't generate a response. Please try again.",
+    answer_message, contexts = capture_for_latest_answer(result.get("messages", []))
+    answer = (
+        _content_text(answer_message.content)
+        if answer_message
+        else "I couldn't generate a response. Please try again."
     )
+    answer_id = answer_message.id if answer_message and answer_message.id else str(uuid4())
 
     contains_devanagari = any("\u0900" <= character <= "\u097f" for character in answer)
     if is_roman_hinglish(message_text) and contains_devanagari:
@@ -213,7 +230,27 @@ async def send_message(thread_id: str, request: ChatRequest) -> dict[str, str]:
             # Keep the original answer if the optional script correction call fails.
             pass
 
-    return {"answer": answer}
+    capture_saved = False
+    if answer_message:
+        try:
+            save_answer_snapshot(
+                answer_id=answer_id,
+                conversation_id=thread_id,
+                question=message_text,
+                answer=answer,
+                contexts=contexts,
+            )
+            capture_saved = True
+        except Exception:
+            # Do not turn a successful graph response into a chat failure if the
+            # separate evaluation store is temporarily unavailable.
+            _LOGGER.exception("Could not save evaluation capture for answer %s", answer_id)
+
+    return {
+        "answer": answer,
+        "answer_id": answer_id,
+        "evaluation_available": bool(capture_saved and contexts),
+    }
 
 
 @app.get("/")
