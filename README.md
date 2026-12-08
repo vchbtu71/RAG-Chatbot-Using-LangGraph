@@ -94,8 +94,12 @@ Open `http://localhost:8000`.
 1. The React app sends chat, PDF upload, and conversation-history requests to FastAPI.
 2. FastAPI passes chat requests to the LangGraph backend and sends PDF bytes to `ingest_pdf`.
 3. PDF ingestion extracts text, splits it into chunks, and stores them in Qdrant with cloud-side embeddings scoped to that chat.
-4. LangGraph selects PDF retrieval, web search, calculator, or stock lookup as needed.
+4. In a conversation with an indexed PDF, LangGraph runs the existing PDF retrieval tool once for each user turn before generating an answer. Web search, calculator, and stock lookup remain available as needed.
 5. SQLite stores conversation checkpoints; FastAPI returns messages to React for display.
+
+The PDF tool call is routed by the graph rather than left to an LLM tool-choice
+decision. This keeps document context available for the answer and for the
+evaluation snapshot from the same graph invocation.
 
 Qdrant stores PDF vectors and text outside the Render process, so they remain available after a backend restart. Qdrant Cloud Inference creates query and document embeddings without loading the local PyTorch model on Render.
 

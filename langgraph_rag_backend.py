@@ -17,7 +17,7 @@ from langchain_groq import ChatGroq
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -528,6 +528,45 @@ def chat_node(
         else ""
     )
 
+    latest_user_index = next(
+        (index for index in range(len(state["messages"]) - 1, -1, -1)
+         if isinstance(state["messages"][index], HumanMessage)),
+        -1,
+    )
+    current_turn_messages = (
+        state["messages"][latest_user_index + 1:]
+        if latest_user_index >= 0
+        else []
+    )
+    rag_tool_already_ran = any(
+        isinstance(message, ToolMessage) and message.name == "rag_tool"
+        for message in current_turn_messages
+    )
+    has_uploaded_pdf = bool(thread_id and _load_thread_metadata(str(thread_id)))
+
+    # Do not leave document retrieval to an LLM tool-selection decision. When
+    # this conversation has an indexed PDF, route every new turn through the
+    # existing rag_tool once before generating the answer. ToolNode executes it
+    # in this graph invocation, so its exact ToolMessage is both passed to the
+    # model and available to evaluation capture.
+    if has_uploaded_pdf and not rag_tool_already_ran:
+        return {
+            "messages": [
+                AIMessage(
+                    content="",
+                    tool_calls=[{
+                        "name": "rag_tool",
+                        "args": {
+                            "query": latest_user_text,
+                            "thread_id": str(thread_id),
+                        },
+                        "id": uuid4().hex,
+                        "type": "tool_call",
+                    }],
+                )
+            ]
+        }
+
     system_content = (
             "You are a helpful AI assistant.\n\n"
 
@@ -584,6 +623,13 @@ def chat_node(
                 f"RESUME TEXT:\n{resume_text}"
             )
 
+    if rag_tool_already_ran:
+        system_content += (
+            "\n\nThe rag_tool has already retrieved context for this exact user "
+            "message. Use that ToolMessage as the retrieved evidence and do not "
+            "call rag_tool again for this turn."
+        )
+
     system_message = SystemMessage(content=system_content)
 
     messages = [
@@ -591,7 +637,15 @@ def chat_node(
         *state["messages"]
     ]
 
-    response = llm_with_tools.invoke(
+    # Once retrieval has completed for the current turn, remove rag_tool from
+    # the model's available tools so the same query cannot trigger a duplicate
+    # search. Other existing tools remain available.
+    active_model = (
+        llm.bind_tools([candidate for candidate in tools if candidate.name != "rag_tool"])
+        if rag_tool_already_ran
+        else llm_with_tools
+    )
+    response = active_model.invoke(
         messages,
         config=config
     )
