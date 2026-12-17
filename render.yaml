@@ -3,7 +3,9 @@ services:
     name: rag-chatbot-api
     runtime: python
     plan: free
-    buildCommand: pip install uv && uv sync --frozen
+    buildCommand: >-
+      pip install uv && uv sync --frozen &&
+      uv run python -c "from document_index import prefetch_dense_model; prefetch_dense_model()"
     startCommand: uv run uvicorn api:app --host 0.0.0.0 --port $PORT --no-access-log
     healthCheckPath: /api/health
     envVars:
@@ -23,6 +25,12 @@ services:
         sync: false
       - key: ALLOW_GUEST_SESSIONS
         value: "true"
+      - key: EMBEDDING_LOW_MEMORY
+        value: "true"
+      - key: HF_HUB_DISABLE_XET
+        value: "1"
+      - key: RETRIEVAL_RERANKER
+        value: "none"
       - key: LANGSMITH_TRACING
         value: "false"
       - key: LANGSMITH_PROJECT

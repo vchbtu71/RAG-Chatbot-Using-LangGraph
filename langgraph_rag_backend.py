@@ -195,7 +195,7 @@ def _provider_timeout(config: RunnableConfig, maximum: float) -> float:
 
 def _invoke_structured(config: RunnableConfig, schema: type[BaseModel], instruction: str, payload: dict[str, Any]):
     response = client(config).with_structured_output(
-        schema, method="json_schema", timeout=_provider_timeout(config, 60)
+        schema, method="json_schema", timeout=_provider_timeout(config, 60), reasoning_effort="low"
     ).invoke(
         [SystemMessage(content=STYLE + " " + instruction),
          HumanMessage(content=json.dumps(payload, ensure_ascii=False, default=str))],
@@ -208,7 +208,7 @@ def ask(config: RunnableConfig, instruction: str, payload: dict[str, Any]) -> st
     response = client(config).invoke(
         [SystemMessage(content=STYLE + " " + instruction),
          HumanMessage(content=json.dumps(payload, ensure_ascii=False, default=str))],
-        config=config, timeout=_provider_timeout(config, 60),
+        config=config, timeout=_provider_timeout(config, 60), reasoning_effort="low",
     )
     return response.text.strip()
 
@@ -469,7 +469,7 @@ def _parse_web_sources(raw: Any) -> list[dict[str, str]]:
             continue
         if isinstance(content, str) and content.strip():
             sources.append({"title": title[:300] if isinstance(title, str) else parsed.hostname,
-                            "url": url, "content": content[:6000]})
+                            "url": url, "content": content[:1800]})
     return sources
 
 

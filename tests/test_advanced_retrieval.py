@@ -16,6 +16,31 @@ from workspace import db, initialize
 
 
 class VectorConfigurationTests(unittest.TestCase):
+    def test_low_memory_inference_keeps_the_configured_model_and_bounds_batches(self):
+        from unittest.mock import Mock
+
+        vector = SimpleNamespace(tolist=lambda: [1.0])
+        model = SimpleNamespace(passage_embed=Mock(return_value=iter([vector])),
+                                query_embed=Mock(return_value=iter([vector])))
+        with patch.dict(os.environ, {"EMBEDDING_LOW_MEMORY":"true"}), patch(
+            "document_index.dense_model", return_value=model
+        ):
+            self.assertEqual(document_index.embed_passages(["passage"]), [vector])
+            self.assertEqual(document_index.embed_query("question"), [1.0])
+        model.passage_embed.assert_called_once_with(["passage"], batch_size=1)
+        model.query_embed.assert_called_once_with("question", batch_size=1)
+
+    def test_prefetch_uses_lazy_load_without_changing_embedding_model(self):
+        with patch.dict(os.environ, {"EMBEDDING_LOW_MEMORY":"true"}), patch(
+            "fastembed.TextEmbedding"
+        ) as text_embedding:
+            text_embedding.list_supported_models.return_value = []
+            document_index.prefetch_dense_model()
+        self.assertEqual(text_embedding.call_args.kwargs["model_name"], document_index.DENSE)
+        self.assertEqual(text_embedding.call_args.kwargs["threads"], 1)
+        self.assertTrue(text_embedding.call_args.kwargs["lazy_load"])
+        self.assertFalse(text_embedding.call_args.kwargs["enable_cpu_mem_arena"])
+
     def test_cloud_key_is_trimmed_before_it_becomes_a_request_header(self):
         document_index.vectors.cache_clear()
         self.addCleanup(document_index.vectors.cache_clear)

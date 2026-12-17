@@ -14,7 +14,17 @@ import zipfile
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from uuid import UUID, uuid5
+
+
+def low_memory_embedding():
+    return os.getenv("EMBEDDING_LOW_MEMORY", os.getenv("RENDER", "")).lower() == "true"
+
+
+# Qdrant can import FastEmbed while loading, so choose the download backend first.
+if low_memory_embedding():
+    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -30,6 +40,7 @@ LEGACY_COLLECTION = os.getenv("CONTEXTIQ_LEGACY_COLLECTION", "rag-chatbot-docume
 VECTOR_VERSION = 2
 SUFFIXES = {".pdf", ".docx", ".csv", ".xlsx", ".png", ".jpeg", ".jpg", ".webp", ".txt", ".md", ".html", ".htm"}
 MAX_BYTES = 25 * 1024**2
+_dense_inference_lock = Lock()
 
 
 def ocr(image):
@@ -109,11 +120,37 @@ def vectors():
 
 @lru_cache(maxsize=1)
 def dense_model():
+    return _load_dense_model()
+
+
+def _load_dense_model(*, lazy_load=False):
     from fastembed import TextEmbedding
     cache_dir=os.getenv("FASTEMBED_CACHE_PATH",str(DATA/"models"))
     path=cached_model_path(DENSE,TextEmbedding.list_supported_models(),cache_dir)
     options={"specific_model_path":str(path),"local_files_only":True} if path else {}
-    return TextEmbedding(model_name=DENSE,threads=2,cache_dir=cache_dir,**options)
+    low_memory = low_memory_embedding()
+    return TextEmbedding(model_name=DENSE, threads=1 if low_memory else 2, cache_dir=cache_dir,
+                         lazy_load=lazy_load, enable_cpu_mem_arena=not low_memory, **options)
+
+
+def prefetch_dense_model():
+    """Fetch the configured weights during the Render build without starting ONNX inference."""
+    _load_dense_model(lazy_load=True)
+
+
+def embed_passages(texts):
+    if not low_memory_embedding():
+        return list(dense_model().passage_embed(texts))
+    # Keep this lock through iteration: FastEmbed evaluates the generator lazily.
+    with _dense_inference_lock:
+        return list(dense_model().passage_embed(texts, batch_size=1))
+
+
+def embed_query(text):
+    if not low_memory_embedding():
+        return next(iter(dense_model().query_embed(text))).tolist()
+    with _dense_inference_lock:
+        return next(iter(dense_model().query_embed(text, batch_size=1))).tolist()
 
 
 @lru_cache(maxsize=1)
@@ -262,7 +299,7 @@ def index_document(doc_id):
         client = ensure_collection()
         for start in range(0, len(chunks), 64):
             batch = chunks[start:start+64]
-            embeddings = dense_model().passage_embed([chunk.page_content for chunk in batch])
+            embeddings = embed_passages([chunk.page_content for chunk in batch])
             sparse_embeddings = sparse_model().embed([chunk.page_content for chunk in batch])
             points = [
                 models.PointStruct(id=str(uuid5(UUID(doc_id), str(start+i))),
@@ -321,7 +358,7 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
     activity("Searching documents")
     dense_started=time.perf_counter()
     client = ensure_collection()
-    dense_query = next(iter(dense_model().query_embed(query))).tolist() if hybrid_names else None
+    dense_query = embed_query(query) if hybrid_names else None
     dense_results=[]
     if hybrid_names:
         dense_points = client.query_points(COLLECTION,query=dense_query,using="dense",
@@ -514,7 +551,7 @@ def legacy_dense(query,thread,user_id,names,limit):
         models.FieldCondition(key="thread_id",match=models.MatchValue(value=thread)),
         models.FieldCondition(key="filename",match=models.MatchAny(any=unique_names)),
     ])
-    vector=next(iter(dense_model().query_embed(query))).tolist()
+    vector=embed_query(query)
     points=vectors().query_points(LEGACY_COLLECTION,query=vector,query_filter=filters,limit=limit,
                                   with_payload=True).points
     return [item for item in (legacy_point_item(p,user_id,thread,names,owners_by_filename) for p in points) if item]
