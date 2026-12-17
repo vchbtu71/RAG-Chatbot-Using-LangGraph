@@ -10,26 +10,31 @@ function storage() {
   };
 }
 
-test("sign-in exchanges the ticket once and keeps the session in its originating tab", async t => {
+test("a personal workspace is created once and kept in its originating tab", async t => {
   globalThis.sessionStorage = storage();
   globalThis.localStorage = storage();
-  sessionStorage.setItem("contextiq-oidc-verifier", "verifier");
   localStorage.setItem("contextiq-session", "legacy-token");
-  const location = { hash: "#signin_ticket=ticket", pathname: "/", search: "" };
-  const replaceState = t.mock.fn();
-  globalThis.window = { location, history: { replaceState } };
+  globalThis.window = {};
   t.mock.method(globalThis, "fetch", async (url, options) => {
-    assert.equal(url, "/api/auth/exchange");
-    assert.deepEqual(JSON.parse(options.body), { ticket: "ticket", verifier: "verifier" });
+    assert.equal(url, "/api/session");
+    assert.equal(options.method, "POST");
     return Response.json({ token: "app-session" });
   });
-  const { initializeSession } = await import("../src/client.js?handoff");
+  const { initializeSession } = await import("../src/client.js?personal-workspace");
   await Promise.all([initializeSession(), initializeSession()]);
   assert.equal(fetch.mock.callCount(), 1);
-  assert.equal(replaceState.mock.calls[0].arguments[2], "/");
-  assert.equal(sessionStorage.getItem("contextiq-oidc-verifier"), null);
   assert.equal(sessionStorage.getItem("contextiq-bearer"), "app-session");
   assert.equal(localStorage.getItem("contextiq-session"), null);
+});
+
+test("an existing tab workspace is reused without creating another session", async () => {
+  globalThis.sessionStorage = storage();
+  globalThis.localStorage = storage();
+  sessionStorage.setItem("contextiq-bearer", "existing-session");
+  globalThis.window = {};
+  const { initializeSession } = await import("../src/client.js?existing-workspace");
+  await initializeSession();
+  assert.equal(sessionStorage.getItem("contextiq-bearer"), "existing-session");
 });
 
 test("a rejected bearer clears the session and active thread before emitting expiry", async t => {

@@ -9,7 +9,6 @@
 }
 .side-tool button, .answer-tools button { border: 1px solid var(--theme-line); background: var(--surface);
   color: var(--text-soft); cursor: pointer; border-radius: 6px; padding: 4px 7px; font: inherit; }
-.side-tool .google-signin { display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; min-height: 40px; }
 .side-tool button:hover, .answer-tools button:hover, .rating [aria-pressed=true] { color: var(--theme-accent); }
 .side-tool dl div, .doc-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .side-tool dd { margin: 0; font-variant-numeric: tabular-nums; }
@@ -18,7 +17,6 @@
 .doc-row small, .rating small { color: var(--text-dim); }
 .sidebar { overflow-y: auto; }
 .sidebar .thread-list { min-height: 58px; }
-.sidebar-footer .side-tool { flex: 1; }
 .answer-tools { margin: 10px 0; }
 .answer-tools section { border-left: 2px solid var(--theme-accent); padding: 4px 10px; margin: 10px 0; }
 .answer-tools section p { margin: 5px 0; white-space: pre-wrap; overflow-wrap: anywhere; }

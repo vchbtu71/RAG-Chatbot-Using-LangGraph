@@ -4,11 +4,11 @@ import requests
 from langchain_core.tools import tool
 
 @tool
-def web_search(query: str) -> str:
+def web_search(query: str, timeout: float = 20) -> dict:
     """Search the web for current information."""
     api_key = os.getenv("TAVILY_API_KEY", "").strip()
     if not api_key:
-        return "Web search is unavailable: TAVILY_API_KEY is not configured."
+        return {"error": "unavailable"}
 
     try:
         response = requests.post(
@@ -21,27 +21,17 @@ def web_search(query: str) -> str:
                 "query": query,
                 "search_depth": "basic",
                 "max_results": 5,
-                "include_answer": True,
+                "include_answer": False,
             },
-            timeout=20,
+            timeout=timeout,
         )
         response.raise_for_status()
         data = response.json()
-    except requests.RequestException as exc:
-        return "Web search provider unavailable."
-    except ValueError:
-        return "Web search failed: Tavily returned an invalid response."
-
-    results = []
-    answer = data.get("answer")
-    if answer:
-        results.append(f"Tavily summary: {answer}")
-    for result in data.get("results", []):
-        title = result.get("title", "Untitled result")
-        url = result.get("url", "")
-        content = result.get("content", "")
-        results.append(f"{title}\n{url}\n{content}")
-    return "\n\n".join(results) or "Tavily did not find relevant results."
+    except (requests.RequestException, ValueError):
+        return {"error": "unavailable"}
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        return {"error": "invalid_response"}
+    return {"results": data["results"][:5]}
 
 
 @tool
@@ -97,7 +87,7 @@ def calculator(
 
 
 @tool
-def get_stock_price(symbol: str) -> dict:
+def get_stock_price(symbol: str, timeout: float = 10) -> dict:
     """
     Fetch the latest stock price for a given symbol
     using Alpha Vantage.
@@ -110,25 +100,18 @@ def get_stock_price(symbol: str) -> dict:
             "error": "ALPHA_VANTAGE_API_KEY is not configured."
         }
 
-    url = (
-        "https://www.alphavantage.co/query"
-        f"?function=GLOBAL_QUOTE"
-        f"&symbol={symbol}"
-        f"&apikey={api_key}"
-    )
-
     try:
-
         response = requests.get(
-            url,
-            timeout=10
+            "https://www.alphavantage.co/query",
+            params={"function": "GLOBAL_QUOTE", "symbol": symbol, "apikey": api_key},
+            timeout=timeout,
         )
 
         response.raise_for_status()
 
         return response.json()
 
-    except requests.RequestException as e:
+    except (requests.RequestException, ValueError):
 
         return {
             "error": "The tool request failed."

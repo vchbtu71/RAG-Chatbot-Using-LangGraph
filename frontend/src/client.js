@@ -1,7 +1,6 @@
 export const API_URL = (import.meta.env?.VITE_API_URL || "").replace(/\/$/, "");
 const sessionKey = "contextiq-bearer";
-const verifierKey = "contextiq-oidc-verifier";
-let completingLogin;
+let initializingSession;
 
 export function saveSession(value) {
   sessionStorage.setItem(sessionKey, value.token);
@@ -13,36 +12,17 @@ function clearSession() {
   sessionStorage.removeItem("nova-thread-id");
   localStorage.removeItem("contextiq-session");
   localStorage.removeItem("nova-thread-id");
-  localStorage.removeItem("nova-thread-id");
-}
-
-export async function googleSignIn() {
-  const encode = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  const verifier = encode(crypto.getRandomValues(new Uint8Array(32)));
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-  sessionStorage.setItem(verifierKey, verifier);
-  window.location.assign(API_URL + "/api/auth/google/start?challenge=" + encode(new Uint8Array(hash)));
 }
 
 export function initializeSession() {
   localStorage.removeItem("contextiq-session");
-  if (!completingLogin) {
-    completingLogin = (async () => {
-      const fragment = new URLSearchParams(window.location.hash.slice(1));
-      const ticket = fragment.get("signin_ticket");
-      if (!ticket && !fragment.has("signin_error")) return;
-      window.history.replaceState(null, "", window.location.pathname + window.location.search);
-      const verifier = sessionStorage.getItem(verifierKey);
-      sessionStorage.removeItem(verifierKey);
-      if (!ticket || !verifier) throw new Error("Google sign-in could not be verified. Start again.");
-      try {
-        saveSession(await api("/auth/exchange", jsonBody({ticket, verifier})));
-      } catch (error) {
-        throw new Error(error.message);
-      }
-    })();
+  if (sessionStorage.getItem(sessionKey)) return Promise.resolve();
+  if (!initializingSession) {
+    initializingSession = api("/session", { method: "POST" })
+      .then(saveSession)
+      .catch(error => { initializingSession = null; throw error; });
   }
-  return completingLogin;
+  return initializingSession;
 }
 
 export async function logout() {
@@ -58,8 +38,7 @@ export async function request(path, options = {}) {
   const response = await fetch(API_URL + "/api" + path, { ...options, headers, credentials:"omit" });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    if (response.status === 401 && token && sessionStorage.getItem(sessionKey) === token
-        && !["/login","/auth/exchange"].includes(path)) {
+    if (response.status === 401 && token && sessionStorage.getItem(sessionKey) === token) {
       clearSession();
       window.dispatchEvent(new Event("contextiq-session-expired"));
     }

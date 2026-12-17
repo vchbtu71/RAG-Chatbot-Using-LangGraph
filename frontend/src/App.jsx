@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, API_URL, initializeSession, jsonBody, streamAnswer } from "./client.js";
-import { Account, DocumentList, Sources } from "./WorkspaceTools.jsx";
+import { WorkspaceBadge, DocumentList, Sources } from "./WorkspaceTools.jsx";
 import ReactMarkdown from "react-markdown";
 import "./workspace.css";
 import remarkGfm from "remark-gfm";
@@ -242,7 +242,9 @@ function App() {
       setMessages([...messages,{role:"user",content:prompt}]);
       const result = await streamAnswer("/threads/"+id+"/messages",{message:prompt,model}, event => {
         if (event.type === "token") setPartial(s=>s+event.value);
+        if (event.type === "reset_tokens") setPartial("");
         if (event.type === "activity") setActivity(event.value);
+        if (event.type === "node") setActivity(`${String(event.value?.node || "Agent step").replaceAll("_", " ")} · ${event.value?.status || "running"}`);
       });
       setMessages(list=>[...list,{...result,role:"assistant",content:result.answer}]);
       setThreads(await api("/threads"));
@@ -367,8 +369,7 @@ function App() {
         </div>
 
         <div className="sidebar-footer">
-          <div className="avatar">V</div>
-          <Account profile={profile} onError={setError} />
+          <WorkspaceBadge />
           <span className="online-dot" />
         </div>
       </aside>

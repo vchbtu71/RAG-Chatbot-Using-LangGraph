@@ -74,15 +74,9 @@ def initialize():
     with db() as conn:
         schema = """
             CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, name TEXT UNIQUE, password BLOB, salt BLOB);
-            CREATE TABLE IF NOT EXISTS google_identities(subject TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL UNIQUE REFERENCES users(id), email TEXT NOT NULL, display_name TEXT);
             CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
                 expires REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS session_expiration ON sessions(expires);
-            CREATE TABLE IF NOT EXISTS oauth_flows(state TEXT PRIMARY KEY, browser TEXT NOT NULL,
-                nonce TEXT NOT NULL, verifier TEXT NOT NULL, challenge TEXT NOT NULL, expires REAL NOT NULL);
-            CREATE TABLE IF NOT EXISTS login_tickets(digest TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
-                challenge TEXT NOT NULL, expires REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, owner TEXT REFERENCES users(id), title TEXT,
                 lease TEXT, lease_until REAL DEFAULT 0, created REAL);
             CREATE INDEX IF NOT EXISTS owned_threads ON threads(owner,created);
@@ -151,7 +145,7 @@ def token(uid):
 def bearer_digest(request: Request):
     scheme, _, raw = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "bearer" or len(raw) != 43 or not raw.isascii():
-        raise HTTPException(401, "Sign in to your workspace.")
+        raise HTTPException(401, "A valid personal workspace session is required.")
     return digest(raw)
 
 
@@ -159,7 +153,7 @@ def principal(request: Request):
     session = rows("SELECT user_id FROM sessions WHERE digest=? AND expires>?",
                    (bearer_digest(request), time.time()))
     if not session:
-        raise HTTPException(401, "Sign in to your workspace.")
+        raise HTTPException(401, "Your personal workspace session is invalid or expired.")
     return session[0]["user_id"]
 
 

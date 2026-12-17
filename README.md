@@ -15,7 +15,7 @@ The first upload downloads the BGE-small dense model. The default deterministic 
 
 Attach one or more PDF, DOCX, XLSX, CSV, TXT, Markdown, HTML, PNG, JPEG or WebP files. The **Documents** panel tracks queued, indexing, ready and failed states. It also accepts public HTTPS pages via Tavily. When uploads are ready, ask a question or compare documents. Numbered sources include passage text and page previews for uploaded PDFs.
 
-Use **Sign in with Google** to open your workspace. Existing username accounts can still sign in. Guest sessions are opt-in on the screen and enabled by default only in development. Sign-in derives ownership from a server-issued session. Sessions expire after 12 hours, are stored as digests on the server, and are revoked on sign-out. The browser keeps its opaque bearer and active conversation ID in tab-scoped session storage. An expired session clears and reloads the workspace. Chat history, uploads, previews, feedback and evaluations require an authorized session.
+Opening the app automatically creates a private personal workspace for that browser tab. The sidebar shows **Workspace · Personal account**. There is no Google sign-in or login prompt. Each workspace is isolated using a server-issued session; sessions expire after 12 hours. The browser keeps its opaque bearer and active conversation ID in tab-scoped session storage. An expired session starts a new workspace. Chat history, uploads, previews, feedback and evaluations still require an authorized session.
 
 **Workspace analytics** shows measured latency, token usage, evidence counts, feedback and available RAGAS scores. Estimates in USD appear when `MODEL_PRICES_JSON` provides rates per million tokens. Evaluation uses the original answer and retrieved passages. Supply a reference answer in the evaluation panel for context precision, recall and answer correctness.
 
@@ -34,7 +34,7 @@ flowchart TD
     S --> R
     R --> X[MiniLM cross-encoder reranking]
     R --> V[Evidence relevance, generation and citation checks]
-    V -->|Retry once| RE
+    V -->|Bounded retrieval retry| RE
     V --> API
     LG --> G[Groq, Tavily and calculator]
     LG --> P[PostgreSQL checkpoints or local SQLite]
@@ -44,7 +44,9 @@ flowchart TD
     API --> E[RAGAS evaluation and usage records]
 ```
 
-LangGraph routes among document, resume, web, calculator, stock and general chat requests. For document questions it skips rewriting clear standalone queries, uses validated structured output to resolve contextual follow-ups, retrieves from authorized dense and sparse named-vector branches, combines their rankings with reciprocal rank fusion (RRF), then reranks up to 20 candidates to return five passages. It grades evidence, generates an answer and checks citations and grounding. If the second attempt also fails, it abstains. The browser receives actual node activity over NDJSON and streams generated conversational text. Cited answers appear after validation. Text from retrieved data is treated as evidence and cannot supply tool arguments.
+LangGraph routes among document, resume, web, calculator, stock and general chat requests. For document questions it skips rewriting clear standalone queries, uses validated structured output to resolve contextual follow-ups, retrieves from authorized dense and sparse named-vector branches, combines their rankings with reciprocal rank fusion (RRF), then reranks up to 20 candidates to return five passages. It grades evidence, generates an answer and checks citations and grounding. Retrieval and generation each allow up to two configurable retries (three attempts total); the graph abstains when evidence or validation remains insufficient. The browser receives node lifecycle events and activity over NDJSON and streams generated conversational text. Cited answers appear after validation. Text from retrieved data is treated as evidence and cannot supply tool arguments. See [graph nodes, generated Mermaid diagram, and captured sample trace](docs/AGENTIC_GRAPH.md).
+
+Graph retry limits and execution deadline are configured with `AGENT_MAX_RETRIEVAL_RETRIES` (default 2), `AGENT_MAX_GENERATION_RETRIES` (default 2), and `AGENT_EXECUTION_TIMEOUT_SECONDS` (default 120, clamped to 10–300). A new draft after fresh retrieval uses both budgets. Node boundaries check the deadline and network calls to Groq, Tavily and Alpha Vantage use a timeout capped by the remaining turn time. A long synchronous operation can finish after the deadline. Its result is rejected at the next node boundary.
 
 ### Retrieval configuration and index versioning
 
@@ -58,25 +60,18 @@ Set `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY` and `LANGSMITH_PROJECT=context
 
 ## Deploy
 
-Deploy with Render's native Python service from `render.yaml` and the Vite frontend from `frontend` to Vercel. Set `VITE_API_URL` in Vercel. On Render set `DATABASE_URL` to your managed PostgreSQL connection string with TLS enabled, `FRONTEND_ORIGINS` to your exact Vercel origin, and the Google settings below. Production identity, session, thread ownership, original files, and checkpoints use PostgreSQL. New retrieval uses Qdrant named dense and BM25-compatible sparse vectors; PostgreSQL full-text search is used only to search legacy-index documents during the versioned migration. Keep `EVALUATION_DB_PATH` on durable storage for evaluation history across redeploys. Native indexing runs in process unless a separately configured worker and Redis are available.
-
-### Google sign-in configuration
-
-1. In Google Cloud, create an OAuth client of type **Web application** and configure the consent screen. Add your test accounts if the app is in testing mode.
-2. Add the exact backend redirect URI, such as `http://localhost:8000/api/auth/google/callback` for development and `https://your-api.onrender.com/api/auth/google/callback` for Render. If the frontend is Vercel, the callback still belongs to the backend.
-3. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, and `AUTH_FRONTEND_URL` on the backend. Use `http://localhost:5173` locally or the exact HTTPS Vercel origin in production. Include that same origin in `FRONTEND_ORIGINS`. Never put the secret in a Vite variable.
-4. Open the frontend and select **Sign in with Google**. The callback validates state, PKCE, Google's signed ID token, nonce and verified email. A single-use ticket bound to the originating tab issues the application session. A new Google account creates a separate workspace. Email matches never link existing accounts automatically.
+Deploy with Render's native Python service from `render.yaml` and the Vite frontend from `frontend` to Vercel. Set `VITE_API_URL` in Vercel. On Render set `DATABASE_URL` to your managed PostgreSQL connection string with TLS enabled and `FRONTEND_ORIGINS` to your exact Vercel origin. `ALLOW_GUEST_SESSIONS=true` creates isolated temporary personal workspaces without an identity provider. Production session, thread ownership, originals and checkpoints use PostgreSQL. New retrieval uses Qdrant named dense and BM25-compatible sparse vectors; PostgreSQL full-text search is used only for legacy-index documents during the versioned migration. Keep `EVALUATION_DB_PATH` on durable storage for evaluation history across redeploys. Native indexing runs in process unless a separately configured worker and Redis are available.
 
 ### Verify with two accounts
 
-1. Open the app in two independent browser profiles. Sign in to each with a different Google test account and confirm the profile names. In the first, create a chat and upload a PDF. Ask a question, open its cited preview and start an evaluation if the evaluator is configured.
+1. Open the app in two independent browser profiles. Each should automatically show **Workspace · Personal account**. In the first, create a chat and upload a PDF. Ask a question, open its cited preview and start an evaluation if the evaluator is configured.
 2. In the second profile, confirm the first account's conversation is absent. Use that account's authenticated browser requests to try the first account's thread history, message, document preview, evaluation snapshot and delete URLs. Each must return `404`. A request like `curl -i https://your-api.onrender.com/api/threads` without a session must return `401`.
-3. Sign out in the first profile and reload. The chat should disappear until sign-in. A replay of the revoked bearer should return `401`. The automated suite also tests expired sessions and OAuth callback/ticket replay.
-4. Sign in again, confirm the same chat and cited answer are available, then repeat after restarting the backend against the same managed database. Confirm evaluation history separately if durable evaluation storage is configured.
+3. Clear the first tab's site data or open a new private tab. It should receive a new isolated workspace; the old tab's bearer should return `401` after expiration. The automated suite tests expired and revoked sessions.
+4. In the original tab, confirm its chat and cited answer remain available after restarting the backend against the same managed database. Confirm evaluation history separately if durable evaluation storage is configured.
 
 ### Existing conversations
 
-Old browser JWTs no longer authenticate. Sign in again with existing credentials on the original store. Moving to PostgreSQL starts with a new workspace catalog. Preserve backups of the SQLite workspace, checkpoints, evaluation store and Qdrant collection before changing the connection string.
+The Google identity-provider flow has been removed. A Google-authenticated browser session already in use can continue using its current bearer until that session expires (12 hours maximum). After expiry, the app creates a new isolated personal workspace; Google accounts cannot sign in again, and their former records remain stored under the old owner ID. Export or migrate any conversations you need before the current session expires. Moving to PostgreSQL also starts with a new workspace catalog. Preserve backups of the workspace, checkpoints, evaluation store and Qdrant collection before changing the connection string.
 
 - For pre-auth chats in the current checkpointer, run `uv run python migrate_legacy.py --list`. After verifying ownership independently, run `uv run python migrate_legacy.py --owner WORKSPACE_ID THREAD_ID` for a dry run. Repeat with `--apply` to assign only those IDs. Read the destination ID from the target account's authenticated `GET /api/profile`.
 - For a previously owned SQLite workspace moving to PostgreSQL, use `uv run python migrate_legacy.py --source-checkpoints BACKUP_CHAT_DB --source-workspace BACKUP_WORKSPACE_DB --source-owner OLD_WORKSPACE_ID --owner NEW_WORKSPACE_ID THREAD_ID`. Verify both identities and thread IDs out of band, then rerun with `--apply`. The owner check uses the backup's actual thread record. The command copies messages and any retained originals. Retry the imported documents from the sidebar to build owner-scoped vectors. Reference the backed-up evaluation database as `EVALUATION_DB_PATH` only on the trusted destination and retain an independent rollback copy.
@@ -91,6 +86,8 @@ npm --prefix frontend run build
 uv run python -m evaluation.benchmark
 ```
 
-Set `PHASE1_TEST_DATABASE_URL` to a **disposable test database** to include the PostgreSQL integration case. It uses an isolated temporary schema and exercises authenticated ingestion, retrieval, checkpoint access, deletion, revocation and a simulated failure during legacy import. The provider and embedding models are mocked in this test. Use the two-account staging checks to verify real Google, Groq and Qdrant Cloud behavior.
+Set `PHASE1_TEST_DATABASE_URL` to a **disposable test database** to include the PostgreSQL integration case. It uses an isolated temporary schema and exercises authenticated ingestion, retrieval, checkpoint access, deletion, revocation and a simulated failure during legacy import. The LLM and embedding models are mocked in this test. Use the two-profile staging checks to verify real Groq and Qdrant Cloud behavior.
+
+Remove the now-unused `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` and `AUTH_FRONTEND_URL` variables from the Render service's Environment page. The current code does not read them. Do not delete the Google Cloud OAuth client or database records unless you have separately confirmed they are no longer needed.
 
 The [benchmark report](evaluation/BENCHMARK.md) compares dense-only, hybrid RRF, and hybrid plus reranking on the same 50 labeled questions. Run `uv run python -m evaluation.benchmark --output evaluation/retrieval_results.json`; compare the optional BGE-base embedding with `--embedding-model BAAI/bge-base-en-v1.5` in a separate run. Measurements are local retrieval results and do not establish hosted Render latency. Use `--ragas` only when you intend to generate answers and invoke the configured evaluator. The [evaluation guide](evaluation/README.md) describes the RAGAS metrics.

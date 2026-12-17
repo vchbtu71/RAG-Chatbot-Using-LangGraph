@@ -52,7 +52,8 @@ class PostgresPhaseOneTests(unittest.TestCase):
         ranker = SimpleNamespace(rerank=lambda _, passages: [1] * len(passages))
         sparse_vector = SimpleNamespace(indices=SimpleNamespace(tolist=lambda:[1]),
                                         values=SimpleNamespace(tolist=lambda:[1.0]))
-        sparse_encoder = SimpleNamespace(embed=lambda _:iter([sparse_vector]))
+        sparse_encoder = SimpleNamespace(embed=lambda _:iter([sparse_vector]),
+                                         query_embed=lambda _:iter([sparse_vector]))
         with patch.dict(os.environ, {"APP_ENV":"test", "ALLOW_GUEST_SESSIONS":"true",
                                      "DATABASE_URL":url,"EVALUATION_DB_PATH":str(root/"evaluation.sqlite"),
                                      "QDRANT_URL":"","REDIS_URL":""}), closing(QdrantClient(":memory:")) as qdrant, \
@@ -73,7 +74,11 @@ class PostgresPhaseOneTests(unittest.TestCase):
             self.assertEqual(client.post(path+"/documents", headers=owner, files=body).status_code, 202)
             document = client.get(path+"/documents", headers=owner).json()[0]
             self.assertEqual(document["status"], "ready")
-            with patch("langgraph_rag_backend.ask", side_effect=["documents","YES","At noon [1].","YES"]):
+            from langgraph_rag_backend import ContextGrade, GroundingCheck, IntentDecision
+            with patch("langgraph_rag_backend._invoke_structured", side_effect=[
+                IntentDecision(route="documents"), ContextGrade(sufficient=True),
+                GroundingCheck(grounded=True, supported_citation_ids=[1]),
+            ]), patch("langgraph_rag_backend.ask", return_value="At noon [1]."):
                 response = client.post(path+"/messages", headers=owner, json={"message":"When?"})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()["sources"][0]["metadata"]["document_id"], document["id"])
@@ -86,7 +91,7 @@ class PostgresPhaseOneTests(unittest.TestCase):
             with closing(sqlite3.connect(source, check_same_thread=False)) as conn:
                 graph = build_graph(SqliteSaver(conn))
                 config = {"configurable":{"thread_id":"verified-legacy"}}
-                graph.update_state(config, {"messages":[HumanMessage(content="Legacy chat")]}, as_node="finish")
+                graph.update_state(config, {"messages":[HumanMessage(content="Legacy chat")]}, as_node="finalize_response")
             arguments = ["migrate_legacy","--apply","--source-checkpoints", str(source),
                          "--pre-auth-source","--owner",owner_id,"verified-legacy"]
             original_put = PostgresSaver.put

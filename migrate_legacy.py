@@ -99,7 +99,7 @@ def migrate(args, parser, resources):
             # Use the same PostgreSQL transaction as the ownership and original records.
             import_graph = build_graph(PostgresSaver(conn.conn))
             for thread, history in messages.items():
-                import_graph.update_state({"configurable":{"thread_id":thread}},{"messages":history},as_node="finish")
+                import_graph.update_state({"configurable":{"thread_id":thread}},{"messages":history},as_node="finalize_response")
     print(f"Assigned {len(conversations)} conversations.")
     for thread, owner, _, _ in conversations:
         print(f"{thread} -> {owner}")

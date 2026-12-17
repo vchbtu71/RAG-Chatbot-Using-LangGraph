@@ -3,19 +3,15 @@ import sys
 import tempfile
 import time
 import unittest
-import json
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
 
 import pymupdf
 from fastapi.testclient import TestClient
 
 import api
 from langgraph_rag_backend import chatbot
-from google_signin import pkce, settings as google_settings, verify_google_code
 from workspace import db, digest, workspace_pool
 from document_index import COLLECTION, DENSE, remove_vectors, search
 
@@ -52,19 +48,6 @@ class WorkspaceApiTests(unittest.TestCase):
     def session(self):
         token = self.client.post("/api/session").json()["token"]
         return {"Authorization":"Bearer " + token}
-
-    def test_google_settings_trim_environment_whitespace(self):
-        values = {
-            "GOOGLE_CLIENT_ID":"client-id.apps.googleusercontent.com\n",
-            "GOOGLE_CLIENT_SECRET":"secret-value\r\n",
-            "GOOGLE_REDIRECT_URI":"http://localhost:8000/api/auth/google/callback\n",
-            "AUTH_FRONTEND_URL":"http://localhost:5173/\r\n",
-        }
-        with patch.dict(os.environ, values):
-            self.assertEqual(google_settings(), (
-                "client-id.apps.googleusercontent.com", "secret-value",
-                "http://localhost:8000/api/auth/google/callback", "http://localhost:5173",
-            ))
 
     def test_postgres_pool_checks_connections_and_retires_idle_entries(self):
         captured = {}
@@ -113,13 +96,28 @@ class WorkspaceApiTests(unittest.TestCase):
 
     def test_cited_graph_turn_round_trips_through_chat_and_evaluation(self):
         evidence = [{"content":"Releases open at noon.","metadata":{"source_file":"policy.pdf","page":1}}]
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,vector_version,embedding_model) "
+                         "VALUES ('graph-doc',?,'policy.pdf','ready',2,?)",(self.thread,DENSE))
+        from langgraph_rag_backend import ContextGrade, GroundingCheck, IntentDecision
+        def structured(_config,schema,_instruction,_payload):
+            if schema is IntentDecision:
+                return IntentDecision(route="documents")
+            if schema is ContextGrade:
+                return ContextGrade(sufficient=True)
+            if schema is GroundingCheck:
+                return GroundingCheck(grounded=True,supported_citation_ids=[1])
+            raise AssertionError(schema)
         with patch("langgraph_rag_backend.search",return_value=evidence), patch(
-            "langgraph_rag_backend.ask",side_effect=["documents","YES","At noon 【1】.","YES"]
+            "langgraph_rag_backend.rerank_contexts",return_value=evidence
+        ), patch("langgraph_rag_backend._invoke_structured",side_effect=structured), patch(
+            "langgraph_rag_backend.ask",return_value="At noon 【1】."
         ):
             result = self.client.post(self.base+"/messages",json={"message":"When do releases open?"},
                                       headers={**self.owner,"Accept":"application/x-ndjson"})
         self.assertEqual(result.status_code,200)
-        self.assertIn("Validating answer",result.text)
+        self.assertIn("Validating answer and citations",result.text)
+        self.assertIn('"node": "verify_grounding"',result.text)
         self.assertIn("At noon [1].",result.text)
         history = self.client.get(self.base,headers=self.owner).json()["messages"]
         answer = history[-1]["answer_id"]
@@ -136,15 +134,34 @@ class WorkspaceApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/analytics",headers=self.owner).json()["feedback"],1)
 
     def test_relevance_retry_is_bounded(self):
-        with patch("langgraph_rag_backend.search",return_value=[]), patch(
-            "langgraph_rag_backend.ask",side_effect=["documents","first rewrite","second rewrite"]
-        ) as judge, patch("langgraph_rag_backend.client",side_effect=RuntimeError("test provider unavailable")):
+        from langgraph_rag_backend import IntentDecision, QueryRewrite
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,vector_version,embedding_model) "
+                         "VALUES ('empty-graph-doc',?,'policy.pdf','ready',2,?)",(self.thread,DENSE))
+        with patch("langgraph_rag_backend.search",return_value=[]) as search_mock, patch(
+            "langgraph_rag_backend._invoke_structured",side_effect=[
+                IntentDecision(route="documents"),
+                QueryRewrite(needs_rewrite=True, standalone_query="Find policy location"),
+                QueryRewrite(needs_rewrite=True, standalone_query="Policy document location"),
+            ]
+        ) as structured:
             response = self.client.post(self.base+"/messages",json={"message":"Where is the policy?"},
                                         headers=self.owner)
         self.assertEqual(response.status_code,200,response.text)
-        self.assertIn("verify an answer", response.json()["answer"])
-        # A standalone question skips LLM rewriting; empty evidence also skips LLM grading.
-        self.assertEqual(judge.call_count,1)
+        self.assertIn("verify an answer", response.json()["answer"].lower())
+        self.assertEqual(search_mock.call_count,3)
+        self.assertEqual(structured.call_count,3)
+
+    def test_model_rate_limit_stops_graph_without_retrying(self):
+        import httpx
+        from groq import RateLimitError
+        upstream = httpx.Response(429, request=httpx.Request("POST", "https://example.invalid"))
+        limited = RateLimitError("private provider detail", response=upstream, body=None)
+        with patch("langgraph_rag_backend._invoke_structured", side_effect=limited) as provider:
+            response = self.client.post(self.base+"/messages", json={"message":"Hello"}, headers=self.owner)
+        self.assertEqual(response.status_code,503)
+        self.assertNotIn("private provider detail",response.text)
+        provider.assert_called_once()
 
     def test_unauthenticated_invalid_expired_and_revoked_sessions(self):
         self.assertEqual(self.client.get("/api/threads").status_code,401)
@@ -159,7 +176,6 @@ class WorkspaceApiTests(unittest.TestCase):
     def test_auth_validation_does_not_echo_submitted_credentials(self):
         for path, body, secret in (
             ("/api/login", {"name":"alice","password":"s3cret"}, "s3cret"),
-            ("/api/auth/exchange", {"ticket":"short","verifier":"private-verifier"}, "private-verifier"),
         ):
             response = self.client.post(path,json=body)
             self.assertEqual(response.status_code,422)
@@ -187,38 +203,24 @@ class WorkspaceApiTests(unittest.TestCase):
         self.assertEqual(blocked.status_code,400)
         self.assertNotIn("access-control-allow-origin",blocked.headers)
 
-    def test_google_sign_in_binds_state_nonce_and_ticket_to_browser(self):
-        config = {"GOOGLE_CLIENT_ID":"client","GOOGLE_CLIENT_SECRET":"test",
-                  "GOOGLE_REDIRECT_URI":"http://localhost:8000/api/auth/google/callback",
-                  "AUTH_FRONTEND_URL":"http://localhost:5173"}
-        verifier = "a"*43
-        with patch.dict(os.environ, config):
-            start = self.client.get("/api/auth/google/start",params={"challenge":pkce(verifier)},
-                                    follow_redirects=False)
-            oauth = parse_qs(urlsplit(start.headers["location"]).query)
-            self.assertEqual(oauth["code_challenge_method"],["S256"])
-            self.assertIn("HttpOnly",start.headers["set-cookie"])
-            args = {"state":oauth["state"][0],"code":"example-code"}
-            wrong_browser = self.client.get("/api/auth/google/callback",params=args,
-                headers={"Cookie":"contextiq_oidc=wrong"},follow_redirects=False)
-            self.assertIn("signin_error",wrong_browser.headers["location"])
-            self.assertNotIn("set-cookie",wrong_browser.headers)
-            claims = {"sub":"verified-sub","nonce":oauth["nonce"][0],"email":"test@example.com",
-                      "email_verified":True,"name":"Test Account"}
-            with patch("google_signin.verify_google_code",return_value=claims) as verified:
-                callback = self.client.get("/api/auth/google/callback",params=args,follow_redirects=False)
-                replay = self.client.get("/api/auth/google/callback",params=args,follow_redirects=False)
-            verified.assert_called_once()
-            self.assertIn("signin_error",replay.headers["location"])
-            ticket = parse_qs(urlsplit(callback.headers["location"]).fragment)["signin_ticket"][0]
-            exchange = "/api/auth/exchange"
-            self.assertEqual(self.client.post(exchange,json={"ticket":ticket,"verifier":"b"*43}).status_code,401)
-            good = self.client.post(exchange,json={"ticket":ticket,"verifier":verifier})
-            self.assertEqual(good.status_code,200)
-            self.assertEqual(self.client.post(exchange,json={"ticket":ticket,"verifier":verifier}).status_code,401)
-            headers = {"Authorization":"Bearer "+good.json()["token"]}
-            self.assertEqual(self.client.get("/api/profile",headers=headers).json()["name"],"Test Account")
-            self.assertEqual(self.client.get("/api/threads",headers=headers).json(),[])
+    def test_google_oauth_routes_are_removed_and_workspace_starts_automatically(self):
+        for method, path in (
+            ("GET", "/api/auth/google/start"),
+            ("GET", "/api/auth/google/callback"),
+            ("GET", "/api/auth/options"),
+            ("POST", "/api/auth/exchange"),
+        ):
+            self.assertEqual(self.client.request(method, path).status_code, 404)
+        with db() as conn:
+            tables = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertFalse({"google_identities", "oauth_flows", "login_tickets"} & tables)
+        with patch.dict(os.environ, {"APP_ENV":"production"}, clear=True):
+            self.assertTrue(api.guests_enabled())
+        created = self.client.post("/api/session")
+        self.assertEqual(created.status_code, 200, created.text)
+        headers = {"Authorization":"Bearer "+created.json()["token"]}
+        self.assertEqual(self.client.get("/api/profile",headers=headers).status_code,200)
+        self.assertEqual(self.client.get("/api/threads",headers=headers).json(),[])
 
     def test_vector_search_and_deletion_require_full_ownership_scope(self):
         from qdrant_client import QdrantClient, models
@@ -276,43 +278,6 @@ class WorkspaceApiTests(unittest.TestCase):
                  if item["id"]=="model-doc")
         self.assertEqual(doc["status"],"queued")
 
-    def test_google_token_verifier_checks_signature_audience_and_expiry(self):
-        from cryptography import x509
-        from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.hazmat.primitives.asymmetric import rsa
-        from cryptography.x509.oid import NameOID
-        from google.auth import crypt, jwt
-
-        now = datetime.now(timezone.utc)
-        key = rsa.generate_private_key(public_exponent=65537,key_size=2048)
-        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"Local OIDC fixture")])
-        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
-                .serial_number(1).not_valid_before(now-timedelta(minutes=5))
-                .not_valid_after(now+timedelta(hours=1)).sign(key,hashes.SHA256()))
-        signer = crypt.RSASigner.from_string(key.private_bytes(serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,serialization.NoEncryption()),key_id="fixture")
-        cert_response = SimpleNamespace(status=200,data=json.dumps({
-            "fixture":cert.public_bytes(serialization.Encoding.PEM).decode()}).encode())
-        claims = {"iss":"https://accounts.google.com","aud":"client","sub":"fixture-sub",
-                  "iat":int(now.timestamp())-1,"exp":int(now.timestamp())+300}
-        with patch("google_signin.GoogleRequest",return_value=lambda *_args,**_kwargs:cert_response), patch(
-            "google_signin.requests.post"
-        ) as post:
-            config = ("client","secret","http://localhost/callback","http://localhost")
-            flow = {"verifier":"example"}
-            for updates in ({},{"aud":"another-client"},{"exp":int(now.timestamp())-1}):
-                post.return_value.json.return_value = {"id_token":jwt.encode(signer,claims | updates).decode()}
-                if updates:
-                    with self.assertRaises(ValueError):
-                        verify_google_code("code",flow,config)
-                else:
-                    self.assertEqual(verify_google_code("code",flow,config)["sub"],"fixture-sub")
-            header, payload, signature = jwt.encode(signer,claims).decode().split(".")
-            invalid_signature = ("B" if signature[0] == "A" else "A") + signature[1:]
-            post.return_value.json.return_value = {"id_token":".".join((header,payload,invalid_signature))}
-            with self.assertRaises(ValueError):
-                verify_google_code("code",flow,config)
-
     def test_legacy_assignment_is_explicit_and_owner_cannot_be_replaced(self):
         from langchain_core.messages import HumanMessage
         from migrate_legacy import main
@@ -320,7 +285,7 @@ class WorkspaceApiTests(unittest.TestCase):
         graph = api.chatbot()
         legacy = "unassigned-thread"
         graph.update_state({"configurable":{"thread_id":legacy}},
-                           {"messages":[HumanMessage(content="Legacy chat")]},as_node="finish")
+                           {"messages":[HumanMessage(content="Legacy chat")]},as_node="finalize_response")
         owner = self.client.get("/api/profile",headers=self.owner).json()["id"]
         visitor = self.client.get("/api/profile",headers=self.visitor).json()["id"]
         path = "/api/threads/"+legacy

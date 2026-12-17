@@ -11,7 +11,7 @@ from qdrant_client import QdrantClient, models
 
 import document_index
 from document_index import reciprocal_rank_fusion, search
-from langgraph_rag_backend import QueryRewrite, rewrite
+from langgraph_rag_backend import QueryRewrite, rewrite_query
 from workspace import db, initialize
 
 
@@ -186,29 +186,32 @@ class AdvancedRetrievalTests(unittest.TestCase):
         state={"messages":[HumanMessage(content="Compare Acme and Beta revenue."),
                            AIMessage(content="Acme grew faster."),
                            HumanMessage(content="What about its major risks?")],
-               "question":"What about its major risks?","query":"What about its major risks?","attempts":0}
-        self.assertTrue(__import__("langgraph_rag_backend").needs_context_rewrite(state["question"],
+               "original_query":"What about its major risks?","rewritten_query":"What about its major risks?",
+               "retrieval_retry_count":0}
+        self.assertTrue(__import__("langgraph_rag_backend").needs_context_rewrite(state["original_query"],
             [{"role":"user","text":"Compare Acme and Beta revenue."}]))
         needs_context=__import__("langgraph_rag_backend").needs_context_rewrite
         self.assertTrue(needs_context("Revenue growth?",[{"role":"user","text":"Compare Acme and Beta."}]))
         self.assertFalse(needs_context("What risks does Acme report?",[{"role":"user","text":"Hi."}]))
+        self.assertFalse(needs_context("Compare Acme and Beta revenues.",[{"role":"user","text":"Hi."}]))
 
         class Structured:
-            def with_structured_output(_self,schema):
+            def with_structured_output(_self,schema, **kwargs):
                 self.assertIs(schema,QueryRewrite)
+                self.assertEqual(kwargs["method"], "json_schema")
                 return SimpleNamespace(invoke=lambda *_a,**_k:{"needs_rewrite":True,
                     "standalone_query":"Compare major business risks of Acme and Beta"})
 
         config={"configurable":{"model":"openai/gpt-oss-120b"}}
         with patch("langgraph_rag_backend.client",return_value=Structured()):
-            rewritten=rewrite(state,config)
-        self.assertEqual(rewritten["query"],"Compare major business risks of Acme and Beta")
-        self.assertEqual(rewritten["attempts"],1)
+            rewritten=rewrite_query(state,config)
+        self.assertEqual(rewritten["rewritten_query"],"Compare major business risks of Acme and Beta")
         simple={"messages":[HumanMessage(content="What risks does Acme report?")],
-                "question":"What risks does Acme report?","query":"What risks does Acme report?","attempts":0}
+                "original_query":"What risks does Acme report?","rewritten_query":"What risks does Acme report?",
+                "retrieval_retry_count":0}
         with patch("langgraph_rag_backend.client",side_effect=AssertionError("should not rewrite")):
-            skipped=rewrite(simple,config)
-        self.assertEqual(skipped["query"],simple["question"])
+            skipped=rewrite_query(simple,config)
+        self.assertEqual(skipped["rewritten_query"],simple["original_query"])
 
 
 if __name__=="__main__":

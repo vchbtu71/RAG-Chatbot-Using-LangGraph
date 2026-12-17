@@ -21,14 +21,8 @@ services:
         value: production
       - key: DATABASE_URL
         sync: false
-      - key: GOOGLE_CLIENT_ID
-        sync: false
-      - key: GOOGLE_CLIENT_SECRET
-        sync: false
-      - key: GOOGLE_REDIRECT_URI
-        sync: false
-      - key: AUTH_FRONTEND_URL
-        sync: false
+      - key: ALLOW_GUEST_SESSIONS
+        value: "true"
       - key: LANGSMITH_TRACING
         value: "false"
       - key: LANGSMITH_PROJECT

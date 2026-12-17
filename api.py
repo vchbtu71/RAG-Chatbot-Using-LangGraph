@@ -35,8 +35,8 @@ from document_index import DENSE, MAX_BYTES, SUFFIXES, VECTOR_VERSION, index_doc
 from evaluation import persistence as evaluations
 from evaluation.routes import router as evaluation_router
 from evaluation.schemas import RetrievedContext
-from langgraph_rag_backend import MODELS, RESUME, chatbot
-from google_signin import router as signin_router
+from groq import RateLimitError
+from langgraph_rag_backend import MODELS, RESUME, agent_config, chatbot
 from workspace import (check_owner, db, doc_list, initialize, limit, own_thread, password_hash,
                        principal, revoke_session, rows, thread_lease, token, thread_owner)
 
@@ -59,7 +59,6 @@ if os.getenv("APP_ENV") == "production" and any(not origin.startswith("https://"
 app.add_middleware(CORSMiddleware, allow_origins=origins,
                    allow_headers=["Authorization","Content-Type","Accept"],
                    allow_methods=["GET","POST","PUT","DELETE"])
-app.include_router(signin_router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -132,7 +131,7 @@ def resume():
 @app.post("/api/session")
 def session(request: Request):
     if not guests_enabled():
-        raise HTTPException(403, "Sign in to create a workspace.")
+        raise HTTPException(403, "Personal workspaces are currently disabled.")
     limit("guest:"+request.client.host, 15)
     uid = str(uuid4())
     with db() as conn:
@@ -141,14 +140,7 @@ def session(request: Request):
 
 
 def guests_enabled():
-    return os.getenv("ALLOW_GUEST_SESSIONS", "false" if os.getenv("APP_ENV") == "production" else "true") == "true"
-
-
-@app.get("/api/auth/options")
-def auth_options():
-    return {"guest": guests_enabled(),
-            "google": all(os.getenv(key) for key in
-                          ("GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REDIRECT_URI","AUTH_FRONTEND_URL"))}
+    return os.getenv("ALLOW_GUEST_SESSIONS", "true").lower() == "true"
 
 
 @app.post("/api/logout", status_code=204)
@@ -163,9 +155,8 @@ def register(body: Credentials, uid=Depends(principal)):
     salt = secrets.token_bytes(16)
     try:
         with db() as conn:
-            changed = conn.execute("""UPDATE users SET name=?,password=?,salt=? WHERE id=? AND name IS NULL
-                AND NOT EXISTS (SELECT 1 FROM google_identities WHERE user_id=?)""",
-                (body.name.lower(),password_hash(body.password,salt),salt,uid,uid)).rowcount
+            changed = conn.execute("UPDATE users SET name=?,password=?,salt=? WHERE id=? AND name IS NULL",
+                (body.name.lower(),password_hash(body.password,salt),salt,uid)).rowcount
     except (sqlite3.IntegrityError, UniqueViolation):
         raise HTTPException(409,"Username unavailable.") from None
     if not changed:
@@ -185,8 +176,7 @@ def login(body: Credentials, request: Request):
 
 @app.get("/api/profile")
 def profile(uid=Depends(principal)):
-    user = rows("""SELECT COALESCE(g.display_name,u.name) AS name,g.email FROM users u
-        LEFT JOIN google_identities g ON g.user_id=u.id WHERE u.id=?""",(uid,))[0]
+    user = rows("SELECT name FROM users WHERE id=?",(uid,))[0]
     return {"id":uid,**user,"models":MODELS}
 
 
@@ -385,8 +375,17 @@ def run_turn(uid, thread, body, listener):
         check_owner(uid, thread)
         started = time.perf_counter()
         meter = UsageMetadataCallbackHandler()
-        config = {"configurable":{"thread_id":thread,"user_id":uid,"model":body.model,"listener":listener},
-                  "callbacks":[meter],"run_name":"ContextIQ chat","tags":["contextiq"]}
+        trace = []
+        def traced_listener(kind, value):
+            if kind == "node" and isinstance(value, dict):
+                trace.append(value.copy())
+            listener(kind, value)
+        settings = agent_config()
+        config = {"configurable":{"thread_id":thread,"user_id":uid,"model":body.model,
+                                  "listener":traced_listener,
+                                  "deadline":time.monotonic()+settings["timeout_seconds"]},
+                  "callbacks":[meter],"run_name":"ContextIQ adaptive RAG","tags":["contextiq"],
+                  "recursion_limit":20+12*(settings["max_retrieval_retries"]+settings["max_generation_retries"])}
         result = chatbot().invoke({"messages":[HumanMessage(content=body.message.strip())]},config)
         answer = result["messages"][-1]
         contexts = [RetrievedContext(**e) for e in result.get("evidence",[])]
@@ -403,7 +402,8 @@ def run_turn(uid, thread, body, listener):
                          VALUES (?,?,?,?,?,?,?,?)""",(answer.id,thread,body.model,latency,inp,out,cost,len(contexts)))
             conn.execute("UPDATE threads SET title=? WHERE id=? AND title='New chat'",(body.message.strip()[:48],thread))
         return {"answer":answer.text,"answer_id":answer.id,"sources":[c.model_dump() for c in contexts],
-                "evaluation_available":bool(contexts),"latency_ms":latency,"input_tokens":inp,"output_tokens":out,"cost_usd":cost}
+                "evaluation_available":bool(contexts),"latency_ms":latency,"input_tokens":inp,
+                "output_tokens":out,"cost_usd":cost,"node_trace":trace}
 
 
 def model_prices():
@@ -425,6 +425,10 @@ def send(thread_id: str, body: ChatRequest, request: Request, uid=Depends(princi
             return run_turn(uid,thread_id,body,lambda *_:None)
         except HTTPException:
             raise
+        except TimeoutError:
+            raise HTTPException(504, "Chat timed out. Please try again.") from None
+        except RateLimitError:
+            raise HTTPException(503, "The model provider is busy. Please try again shortly.") from None
         except Exception as exc:
             LOG.warning("Chat failed (%s)",type(exc).__name__)
             raise HTTPException(502,"Chat failed. Check the model provider and workspace services.") from None
@@ -434,6 +438,10 @@ def send(thread_id: str, body: ChatRequest, request: Request, uid=Depends(princi
     def produce():
         try:
             emit("answer",run_turn(uid,thread_id,body,emit))
+        except TimeoutError:
+            emit("error","Chat timed out. Please try again.")
+        except RateLimitError:
+            emit("error","The model provider is busy. Please try again shortly.")
         except Exception as exc:
             LOG.warning("Chat failed (%s)",type(exc).__name__)
             emit("error",exc.detail if isinstance(exc,HTTPException) else "Chat failed. Check the model provider and workspace services.")

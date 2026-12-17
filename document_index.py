@@ -289,10 +289,14 @@ def index_document(doc_id):
                          (str(exc)[:240] if isinstance(exc, ValueError) else "Indexing failed. Check the worker, model cache and vector database.",doc_id,started))
 
 
-def search(thread, question, expanded="", *, user_id, basic=False, rerank=None, activity=lambda _:None):
+def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
+           return_candidates=False, document_ids=None, activity=lambda _:None):
     retrieval_started=time.perf_counter()
     check_owner(user_id, thread)
     docs = rows("SELECT id,filename,vector_version,embedding_model FROM docs WHERE thread=? AND status='ready' ORDER BY id", (thread,))
+    if document_ids is not None:
+        allowed_ids = set(document_ids)
+        docs = [document for document in docs if document["id"] in allowed_ids]
     names = {d["id"]:d["filename"] for d in docs}
     if not names:
         return []
@@ -302,7 +306,8 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None, 
                   if d["vector_version"]<VECTOR_VERSION or d["embedding_model"]!=DENSE}
     config = retrieval_config()
     cache_key = "contextiq:search:v3:" + hashlib.sha256(json.dumps([user_id,thread,
-        [(d["id"],d["vector_version"],d["embedding_model"]) for d in docs],question,expanded,basic,rerank,config]).encode()).hexdigest()
+        [(d["id"],d["vector_version"],d["embedding_model"]) for d in docs],question,expanded,basic,rerank,
+        return_candidates,config]).encode()).hexdigest()
     if os.getenv("REDIS_URL"):
         try:
             hit = cache().get(cache_key)
@@ -357,7 +362,8 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None, 
     fused = fused[:config["candidates"] if not basic else config["final_k"]]
     rerank_scores = {}
     rerank_ms=0.0
-    reranking_enabled=not basic and rerank is not False and (rerank is True or config["reranker"] != "none")
+    reranking_enabled=(not basic and not return_candidates and rerank is not False
+                       and (rerank is True or config["reranker"] != "none"))
     if fused and reranking_enabled:
         activity("Reranking passages")
         rerank_started=time.perf_counter()
@@ -380,6 +386,7 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None, 
         finally:
             rerank_ms=1000*(time.perf_counter()-rerank_started)
     total_ms=1000*(time.perf_counter()-retrieval_started)
+    result_limit = config["candidates"] if return_candidates and not basic else config["final_k"]
     result = [{"content":item["body"],"metadata":{
         "document_id":item["doc"],"chunk_id":item["chunk_id"],"source_file":item["filename"],
         "source_filename":item["filename"],"page":item["page"],"page_number":item["page"],
@@ -393,13 +400,54 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None, 
         "embedding_model":DENSE,"embedding_dimension":EMBEDDING_DIMENSIONS[DENSE],
         "chunk_size":1000,"chunk_overlap":160,"candidate_k":config["candidates"],
         "final_k":config["final_k"],
-    }} for rank,item in enumerate(fused[:config["final_k"]],1)]
+    }} for rank,item in enumerate(fused[:result_limit],1)]
     if os.getenv("REDIS_URL"):
         try:
             cache().setex(cache_key, 300, json.dumps(result))
         except Exception:
             LOG.warning("Could not cache retrieval")
     return result
+
+
+def rerank_contexts(query, contexts):
+    """Apply the configured cross-encoder to fused candidates with an RRF fallback."""
+    config = retrieval_config()
+    candidates = list(contexts[:config["candidates"]])
+    if not candidates:
+        return []
+    reranker_enabled = config["reranker"] != "none"
+    if not reranker_enabled:
+        return candidates[:config["final_k"]]
+    started = time.perf_counter()
+    try:
+        cross_encoder = ranker()
+        if cross_encoder is None:
+            raise RuntimeError("Cross-encoder unavailable")
+        scores = [float(score) for score in cross_encoder.rerank(query, [item["content"] for item in candidates])]
+        if len(scores) != len(candidates) or not all(math.isfinite(score) for score in scores):
+            raise ValueError("Cross-encoder returned invalid scores")
+        ranked = []
+        threshold = config["relevance_threshold"]
+        for context, score in zip(candidates, scores, strict=True):
+            if threshold is not None and score < threshold:
+                continue
+            meta = dict(context.get("metadata", {}))
+            meta["reranker_score"] = score
+            meta["score"] = score
+            meta["retrieval_pipeline"] = "hybrid_reranked"
+            ranked.append({"content": context["content"], "metadata": meta})
+        ranked.sort(key=lambda item: item["metadata"]["reranker_score"], reverse=True)
+    except Exception as exc:
+        LOG.warning("Cross-encoder reranking failed (%s); returning RRF order", type(exc).__name__)
+        ranked = candidates
+    elapsed = round((time.perf_counter() - started) * 1000, 3)
+    results = ranked[:config["final_k"]]
+    for position, item in enumerate(results, 1):
+        meta = item.setdefault("metadata", {})
+        meta["retrieval_rank"] = position
+        meta["rerank_latency_ms"] = round(float(meta.get("rerank_latency_ms", 0) or 0) + elapsed, 3)
+        meta["retrieval_latency_ms"] = round(float(meta.get("retrieval_latency_ms", 0) or 0) + elapsed, 3)
+    return results
 
 
 def retrieval_config():
