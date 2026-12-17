@@ -29,10 +29,12 @@ def pkce(value):
 
 
 def settings():
-    client_id = os.getenv("GOOGLE_CLIENT_ID")
-    secret = os.getenv("GOOGLE_CLIENT_SECRET")
-    redirect = os.getenv("GOOGLE_REDIRECT_URI")
-    frontend = os.getenv("AUTH_FRONTEND_URL")
+    # Render and other dashboards can preserve a newline when values are pasted.
+    # Environment values are tokens/URLs, so surrounding whitespace is never valid.
+    client_id = (os.getenv("GOOGLE_CLIENT_ID") or "").strip()
+    secret = (os.getenv("GOOGLE_CLIENT_SECRET") or "").strip()
+    redirect = (os.getenv("GOOGLE_REDIRECT_URI") or "").strip()
+    frontend = (os.getenv("AUTH_FRONTEND_URL") or "").strip()
     if not client_id or not secret or not redirect or not frontend:
         raise HTTPException(503, "Google sign-in is unavailable.")
     for url, allowed_paths in ((redirect, {CALLBACK}), (frontend, {"", "/"})):

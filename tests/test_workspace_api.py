@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 import api
 from langgraph_rag_backend import chatbot
-from google_signin import pkce, verify_google_code
+from google_signin import pkce, settings as google_settings, verify_google_code
 from workspace import db, digest
 from document_index import COLLECTION, remove_vectors, search
 
@@ -52,6 +52,19 @@ class WorkspaceApiTests(unittest.TestCase):
     def session(self):
         token = self.client.post("/api/session").json()["token"]
         return {"Authorization":"Bearer " + token}
+
+    def test_google_settings_trim_environment_whitespace(self):
+        values = {
+            "GOOGLE_CLIENT_ID":"client-id.apps.googleusercontent.com\n",
+            "GOOGLE_CLIENT_SECRET":"secret-value\r\n",
+            "GOOGLE_REDIRECT_URI":"http://localhost:8000/api/auth/google/callback\n",
+            "AUTH_FRONTEND_URL":"http://localhost:5173/\r\n",
+        }
+        with patch.dict(os.environ, values):
+            self.assertEqual(google_settings(), (
+                "client-id.apps.googleusercontent.com", "secret-value",
+                "http://localhost:8000/api/auth/google/callback", "http://localhost:5173",
+            ))
 
     def test_upload_preview_and_cross_workspace_access(self):
         with pymupdf.open() as pdf:
