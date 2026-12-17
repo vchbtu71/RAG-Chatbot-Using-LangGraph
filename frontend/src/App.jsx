@@ -373,8 +373,11 @@ function App() {
         <header className="topbar">
           <button className="icon-button menu-toggle" aria-label="Open menu" onClick={() => setSidebarOpen(true)}><Menu size={19} /></button>
           <div className="topbar-right">
-            <label htmlFor="model">Groq model</label><select id="model" value={model} disabled={locked} onChange={e=>setModel(e.target.value)}>
-              {profile?.models.map(m=><option key={m}>{m}</option>)}</select>
+            <div className="assistant-provider" aria-label="AI assistant using Groq">
+              <span className="status-dot" aria-hidden="true" />
+              <span>AI assistant</span>
+              <span className="topbar-model">· Groq</span>
+            </div>
             <div className="theme-control" ref={themeMenuRef}>
               <button
                 className={`theme-trigger ${themeOpen ? "theme-trigger-open" : ""}`}
