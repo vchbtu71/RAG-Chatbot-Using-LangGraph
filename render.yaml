@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install uv && uv sync --frozen
-    startCommand: uv run uvicorn api:app --host 0.0.0.0 --port $PORT
+    startCommand: uv run uvicorn api:app --host 0.0.0.0 --port $PORT --no-access-log
     healthCheckPath: /api/health
     envVars:
       - key: GROQ_API_KEY
@@ -17,3 +17,19 @@ services:
         sync: false
       - key: TAVILY_API_KEY
         sync: false
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: AUTH_FRONTEND_URL
+        sync: false
+      - key: LANGSMITH_TRACING
+        value: "false"
+      - key: LANGSMITH_PROJECT
+        value: contextiq

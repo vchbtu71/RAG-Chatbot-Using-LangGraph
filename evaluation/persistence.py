@@ -20,6 +20,15 @@ from evaluation.schemas import (
 _ROOT = Path(__file__).resolve().parents[1]
 
 
+def delete_conversation(conversation_id: str) -> None:
+    initialize_evaluation_store()
+    with _connection(write=True) as connection:
+        connection.execute("""DELETE FROM evaluation_results WHERE evaluation_id IN
+            (SELECT evaluation_id FROM evaluation_runs WHERE conversation_id=?)""", (conversation_id,))
+        connection.execute("DELETE FROM evaluation_runs WHERE conversation_id=?", (conversation_id,))
+        connection.execute("DELETE FROM answer_snapshots WHERE conversation_id=?", (conversation_id,))
+
+
 def _database_path() -> Path:
     configured = os.getenv("EVALUATION_DB_PATH", "").strip()
     path = Path(configured) if configured else _ROOT / "evaluation.db"

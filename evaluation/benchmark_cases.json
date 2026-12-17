@@ -1,0 +1,252 @@
+[
+  {
+    "title": "Release approvals",
+    "items": [
+      {
+        "question": "Who signs off on an emergency production patch?",
+        "reference": "The incident commander approves emergency patches."
+      },
+      {
+        "question": "How long must a staging canary run?",
+        "reference": "The staging canary runs for 45 minutes."
+      },
+      {
+        "question": "What error rate pauses deployment?",
+        "reference": "A two percent error rate pauses deployment."
+      },
+      {
+        "question": "When should an emergency change be reviewed?",
+        "reference": "The change review must occur within two business days."
+      },
+      {
+        "question": "Where is rollback evidence kept?",
+        "reference": "Rollback evidence is recorded in the release ledger."
+      }
+    ]
+  },
+  {
+    "title": "Travel expenses",
+    "items": [
+      {
+        "question": "What is the daily meal allowance on a trip?",
+        "reference": "The daily meal allowance is 48 credits."
+      },
+      {
+        "question": "How soon must travel receipts be submitted?",
+        "reference": "Submit receipts within fourteen calendar days."
+      },
+      {
+        "question": "Who approves international travel?",
+        "reference": "The department director approves international travel."
+      },
+      {
+        "question": "Which train class can staff expense?",
+        "reference": "Standard class train tickets are reimbursable."
+      },
+      {
+        "question": "How are lost travel receipts handled?",
+        "reference": "The traveler submits a signed missing receipt declaration."
+      }
+    ]
+  },
+  {
+    "title": "Library loans",
+    "items": [
+      {
+        "question": "How many books may a visitor borrow?",
+        "reference": "Visitors may borrow three books."
+      },
+      {
+        "question": "When is a borrowed atlas due?",
+        "reference": "An atlas is due after seven days."
+      },
+      {
+        "question": "Can someone renew a reserved library item?",
+        "reference": "An item with an active reservation cannot be renewed."
+      },
+      {
+        "question": "Who can waive overdue library charges?",
+        "reference": "The circulation supervisor can waive overdue charges."
+      },
+      {
+        "question": "Where should fragile volumes be returned?",
+        "reference": "Return fragile volumes at the staffed circulation desk."
+      }
+    ]
+  },
+  {
+    "title": "Sensor maintenance",
+    "items": [
+      {
+        "question": "How often are humidity probes calibrated?",
+        "reference": "Calibrate humidity probes every six months."
+      },
+      {
+        "question": "Which liquid cleans a sensor enclosure?",
+        "reference": "Use distilled water to clean the enclosure."
+      },
+      {
+        "question": "Who reviews a sensor drift alert?",
+        "reference": "The instrument technician reviews drift alerts."
+      },
+      {
+        "question": "At what temperature are spare probes stored?",
+        "reference": "Store spare probes at eighteen degrees Celsius."
+      },
+      {
+        "question": "What must follow a probe replacement?",
+        "reference": "Record the new probe serial number in the maintenance register."
+      }
+    ]
+  },
+  {
+    "title": "Archive retention",
+    "items": [
+      {
+        "question": "How long do signed meeting minutes remain in the archive?",
+        "reference": "Retain signed minutes for eight years."
+      },
+      {
+        "question": "Who approves archive disposal?",
+        "reference": "The records officer approves archive disposal."
+      },
+      {
+        "question": "What happens to documents under legal hold?",
+        "reference": "Suspend disposal until the hold is lifted."
+      },
+      {
+        "question": "Where are original board resolutions stored?",
+        "reference": "Store original board resolutions in the sealed archive cabinet."
+      },
+      {
+        "question": "Which file format is required for archived scans?",
+        "reference": "Use PDF/A for archived scans."
+      }
+    ]
+  },
+  {
+    "title": "Design reviews",
+    "items": [
+      {
+        "question": "How much notice does a design review need?",
+        "reference": "Circulate the design brief three working days before review."
+      },
+      {
+        "question": "Who chairs a design review?",
+        "reference": "The assigned staff engineer chairs the review."
+      },
+      {
+        "question": "How are unresolved review objections recorded?",
+        "reference": "Record each objection in the decision log."
+      },
+      {
+        "question": "What is the design quorum?",
+        "reference": "Quorum requires two reviewers from different teams."
+      },
+      {
+        "question": "When do design decisions expire?",
+        "reference": "Revisit decisions six months after approval."
+      }
+    ]
+  },
+  {
+    "title": "Equipment checkout",
+    "items": [
+      {
+        "question": "Who may check out a field camera?",
+        "reference": "Only trained field staff may check out a camera."
+      },
+      {
+        "question": "How long can an audio recorder be borrowed?",
+        "reference": "Audio recorders may be borrowed for five days."
+      },
+      {
+        "question": "What must accompany a returned tripod?",
+        "reference": "Return the tripod with its carrying bag."
+      },
+      {
+        "question": "Where should equipment damage be reported?",
+        "reference": "Report damage through the equipment service desk."
+      },
+      {
+        "question": "Who approves a second camera battery?",
+        "reference": "The field coordinator approves a second battery."
+      }
+    ]
+  },
+  {
+    "title": "Support escalation",
+    "items": [
+      {
+        "question": "What is the first response target for a priority one ticket?",
+        "reference": "Respond to a priority one ticket within fifteen minutes."
+      },
+      {
+        "question": "Who owns overnight support escalation?",
+        "reference": "The on-call supervisor owns overnight escalation."
+      },
+      {
+        "question": "How frequently are outage updates sent?",
+        "reference": "Send outage updates every thirty minutes."
+      },
+      {
+        "question": "Where are customer incident notes stored?",
+        "reference": "Store incident notes in the restricted support journal."
+      },
+      {
+        "question": "When may a support case close?",
+        "reference": "Close a case after the customer confirms recovery."
+      }
+    ]
+  },
+  {
+    "title": "Training grants",
+    "items": [
+      {
+        "question": "What is the annual learning budget per employee?",
+        "reference": "The annual training budget is 600 credits."
+      },
+      {
+        "question": "Who approves a course reimbursement?",
+        "reference": "The learning lead approves course reimbursement."
+      },
+      {
+        "question": "What evidence is required after a paid course?",
+        "reference": "Submit a completion certificate and the invoice."
+      },
+      {
+        "question": "Can unused training credits roll over?",
+        "reference": "Unused credits expire at the fiscal year end."
+      },
+      {
+        "question": "When is the next grant window?",
+        "reference": "The grant window opens on the first Monday of April."
+      }
+    ]
+  },
+  {
+    "title": "Warehouse intake",
+    "items": [
+      {
+        "question": "Who verifies arriving pallets?",
+        "reference": "The receiving clerk verifies incoming pallets."
+      },
+      {
+        "question": "Which label identifies quarantined stock?",
+        "reference": "Use an amber label for quarantined stock."
+      },
+      {
+        "question": "How soon should delivery discrepancies be logged?",
+        "reference": "Log discrepancies within twenty-four hours."
+      },
+      {
+        "question": "Where are temperature-sensitive shipments taken?",
+        "reference": "Move them directly to cold bay four."
+      },
+      {
+        "question": "Which document closes a warehouse receipt?",
+        "reference": "A signed intake manifest closes the receipt."
+      }
+    ]
+  }
+]

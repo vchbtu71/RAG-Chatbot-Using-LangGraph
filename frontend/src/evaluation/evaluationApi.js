@@ -1,17 +1,7 @@
-const API_URL = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+import { api } from "../client.js";
 
-async function request(path, options) {
-  let response;
-  try {
-    response = await fetch(`${API_URL}/api/evaluation${path}`, options);
-  } catch {
-    throw new Error("Could not reach the evaluation API. Check the backend URL and connection.");
-  }
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(body.detail || `Evaluation request failed (${response.status}).`);
-  }
-  return response.json();
+function request(path, options) {
+  return api("/evaluation" + path, options);
 }
 
 export function startEvaluation(answerId, conversationId, referenceAnswer = null) {

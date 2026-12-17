@@ -141,12 +141,11 @@ async def evaluate_answer(
 
     model_error: Exception | None = None
     owns_models = False
-    if runnable and metric_runner is None:
+    if runnable and metric_runner is None and models is None:
         try:
             config = evaluator_config or EvaluatorConfig.from_env()
-            if models is None:
-                models = await build_evaluator_models(config)
-                owns_models = True
+            models = await build_evaluator_models(config)
+            owns_models = True
         except Exception as exc:
             model_error = exc
 
@@ -176,7 +175,7 @@ async def evaluate_answer(
                     metric_name=definition.name,
                     score=None,
                     status="failed",
-                    explanation=f"Evaluation failed ({type(exc).__name__}): {exc}",
+                    explanation=f"Evaluation failed ({type(exc).__name__}). Check the evaluator configuration and provider quota.",
                     evaluated_at=evaluated_at,
                 ))
     finally:

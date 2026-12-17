@@ -1,0 +1,621 @@
+{
+  "corpus": "Synthetic workspace manuals",
+  "summary": {
+    "dense": {
+      "questions": 50,
+      "hit_at_1": 1,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "mean_retrieval_ms": 21.314
+    },
+    "hybrid_reranked": {
+      "questions": 50,
+      "hit_at_1": 1,
+      "hit_at_5": 1,
+      "mrr_at_5": 1.0,
+      "mean_retrieval_ms": 1449.908
+    }
+  },
+  "queries": [
+    {
+      "pipeline": "dense",
+      "question": "Who signs off on an emergency production patch?",
+      "rank": 1,
+      "retrieval_ms": 26.0
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Who signs off on an emergency production patch?",
+      "rank": 1,
+      "retrieval_ms": 5152.9
+    },
+    {
+      "pipeline": "dense",
+      "question": "How long must a staging canary run?",
+      "rank": 1,
+      "retrieval_ms": 30.8
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "How long must a staging canary run?",
+      "rank": 1,
+      "retrieval_ms": 1265.5
+    },
+    {
+      "pipeline": "dense",
+      "question": "What error rate pauses deployment?",
+      "rank": 1,
+      "retrieval_ms": 20.3
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "What error rate pauses deployment?",
+      "rank": 1,
+      "retrieval_ms": 1263.4
+    },
+    {
+      "pipeline": "dense",
+      "question": "When should an emergency change be reviewed?",
+      "rank": 1,
+      "retrieval_ms": 17.8
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "When should an emergency change be reviewed?",
+      "rank": 1,
+      "retrieval_ms": 1270.8
+    },
+    {
+      "pipeline": "dense",
+      "question": "Where is rollback evidence kept?",
+      "rank": 1,
+      "retrieval_ms": 14.7
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Where is rollback evidence kept?",
+      "rank": 1,
+      "retrieval_ms": 1240.0
+    },
+    {
+      "pipeline": "dense",
+      "question": "What is the daily meal allowance on a trip?",
+      "rank": 1,
+      "retrieval_ms": 17.4
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "What is the daily meal allowance on a trip?",
+      "rank": 1,
+      "retrieval_ms": 1262.5
+    },
+    {
+      "pipeline": "dense",
+      "question": "How soon must travel receipts be submitted?",
+      "rank": 1,
+      "retrieval_ms": 16.1
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "How soon must travel receipts be submitted?",
+      "rank": 1,
+      "retrieval_ms": 1250.4
+    },
+    {
+      "pipeline": "dense",
+      "question": "Who approves international travel?",
+      "rank": 1,
+      "retrieval_ms": 15.1
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Who approves international travel?",
+      "rank": 1,
+      "retrieval_ms": 1180.3
+    },
+    {
+      "pipeline": "dense",
+      "question": "Which train class can staff expense?",
+      "rank": 1,
+      "retrieval_ms": 20.1
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Which train class can staff expense?",
+      "rank": 1,
+      "retrieval_ms": 1222.1
+    },
+    {
+      "pipeline": "dense",
+      "question": "How are lost travel receipts handled?",
+      "rank": 1,
+      "retrieval_ms": 16.5
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "How are lost travel receipts handled?",
+      "rank": 1,
+      "retrieval_ms": 1246.9
+    },
+    {
+      "pipeline": "dense",
+      "question": "How many books may a visitor borrow?",
+      "rank": 1,
+      "retrieval_ms": 15.9
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "How many books may a visitor borrow?",
+      "rank": 1,
+      "retrieval_ms": 1295.9
+    },
+    {
+      "pipeline": "dense",
+      "question": "When is a borrowed atlas due?",
+      "rank": 1,
+      "retrieval_ms": 17.2
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "When is a borrowed atlas due?",
+      "rank": 1,
+      "retrieval_ms": 1245.8
+    },
+    {
+      "pipeline": "dense",
+      "question": "Can someone renew a reserved library item?",
+      "rank": 1,
+      "retrieval_ms": 15.4
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Can someone renew a reserved library item?",
+      "rank": 1,
+      "retrieval_ms": 1264.4
+    },
+    {
+      "pipeline": "dense",
+      "question": "Who can waive overdue library charges?",
+      "rank": 1,
+      "retrieval_ms": 16.7
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Who can waive overdue library charges?",
+      "rank": 1,
+      "retrieval_ms": 1408.8
+    },
+    {
+      "pipeline": "dense",
+      "question": "Where should fragile volumes be returned?",
+      "rank": 1,
+      "retrieval_ms": 15.5
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Where should fragile volumes be returned?",
+      "rank": 1,
+      "retrieval_ms": 1333.4
+    },
+    {
+      "pipeline": "dense",
+      "question": "How often are humidity probes calibrated?",
+      "rank": 1,
+      "retrieval_ms": 19.1
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "How often are humidity probes calibrated?",
+      "rank": 1,
+      "retrieval_ms": 1338.9
+    },
+    {
+      "pipeline": "dense",
+      "question": "Which liquid cleans a sensor enclosure?",
+      "rank": 1,
+      "retrieval_ms": 17.3
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Which liquid cleans a sensor enclosure?",
+      "rank": 1,
+      "retrieval_ms": 1242.8
+    },
+    {
+      "pipeline": "dense",
+      "question": "Who reviews a sensor drift alert?",
+      "rank": 1,
+      "retrieval_ms": 14.8
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Who reviews a sensor drift alert?",
+      "rank": 1,
+      "retrieval_ms": 1238.8
+    },
+    {
+      "pipeline": "dense",
+      "question": "At what temperature are spare probes stored?",
+      "rank": 1,
+      "retrieval_ms": 17.8
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "At what temperature are spare probes stored?",
+      "rank": 1,
+      "retrieval_ms": 1350.3
+    },
+    {
+      "pipeline": "dense",
+      "question": "What must follow a probe replacement?",
+      "rank": 1,
+      "retrieval_ms": 17.7
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "What must follow a probe replacement?",
+      "rank": 1,
+      "retrieval_ms": 1329.5
+    },
+    {
+      "pipeline": "dense",
+      "question": "How long do signed meeting minutes remain in the archive?",
+      "rank": 1,
+      "retrieval_ms": 33.0
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "How long do signed meeting minutes remain in the archive?",
+      "rank": 1,
+      "retrieval_ms": 1298.6
+    },
+    {
+      "pipeline": "dense",
+      "question": "Who approves archive disposal?",
+      "rank": 1,
+      "retrieval_ms": 18.2
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Who approves archive disposal?",
+      "rank": 1,
+      "retrieval_ms": 1244.9
+    },
+    {
+      "pipeline": "dense",
+      "question": "What happens to documents under legal hold?",
+      "rank": 1,
+      "retrieval_ms": 18.8
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "What happens to documents under legal hold?",
+      "rank": 1,
+      "retrieval_ms": 1257.4
+    },
+    {
+      "pipeline": "dense",
+      "question": "Where are original board resolutions stored?",
+      "rank": 1,
+      "retrieval_ms": 15.6
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Where are original board resolutions stored?",
+      "rank": 1,
+      "retrieval_ms": 1241.0
+    },
+    {
+      "pipeline": "dense",
+      "question": "Which file format is required for archived scans?",
+      "rank": 1,
+      "retrieval_ms": 20.2
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Which file format is required for archived scans?",
+      "rank": 1,
+      "retrieval_ms": 1284.1
+    },
+    {
+      "pipeline": "dense",
+      "question": "How much notice does a design review need?",
+      "rank": 1,
+      "retrieval_ms": 17.2
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "How much notice does a design review need?",
+      "rank": 1,
+      "retrieval_ms": 1204.4
+    },
+    {
+      "pipeline": "dense",
+      "question": "Who chairs a design review?",
+      "rank": 1,
+      "retrieval_ms": 17.2
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Who chairs a design review?",
+      "rank": 1,
+      "retrieval_ms": 1180.9
+    },
+    {
+      "pipeline": "dense",
+      "question": "How are unresolved review objections recorded?",
+      "rank": 1,
+      "retrieval_ms": 16.8
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "How are unresolved review objections recorded?",
+      "rank": 1,
+      "retrieval_ms": 1325.8
+    },
+    {
+      "pipeline": "dense",
+      "question": "What is the design quorum?",
+      "rank": 1,
+      "retrieval_ms": 19.6
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "What is the design quorum?",
+      "rank": 1,
+      "retrieval_ms": 1413.9
+    },
+    {
+      "pipeline": "dense",
+      "question": "When do design decisions expire?",
+      "rank": 1,
+      "retrieval_ms": 16.2
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "When do design decisions expire?",
+      "rank": 1,
+      "retrieval_ms": 1298.4
+    },
+    {
+      "pipeline": "dense",
+      "question": "Who may check out a field camera?",
+      "rank": 1,
+      "retrieval_ms": 22.2
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Who may check out a field camera?",
+      "rank": 1,
+      "retrieval_ms": 1301.1
+    },
+    {
+      "pipeline": "dense",
+      "question": "How long can an audio recorder be borrowed?",
+      "rank": 1,
+      "retrieval_ms": 110.6
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "How long can an audio recorder be borrowed?",
+      "rank": 1,
+      "retrieval_ms": 1509.7
+    },
+    {
+      "pipeline": "dense",
+      "question": "What must accompany a returned tripod?",
+      "rank": 1,
+      "retrieval_ms": 16.3
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "What must accompany a returned tripod?",
+      "rank": 1,
+      "retrieval_ms": 1356.8
+    },
+    {
+      "pipeline": "dense",
+      "question": "Where should equipment damage be reported?",
+      "rank": 1,
+      "retrieval_ms": 16.5
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Where should equipment damage be reported?",
+      "rank": 1,
+      "retrieval_ms": 1535.3
+    },
+    {
+      "pipeline": "dense",
+      "question": "Who approves a second camera battery?",
+      "rank": 1,
+      "retrieval_ms": 16.0
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Who approves a second camera battery?",
+      "rank": 1,
+      "retrieval_ms": 1429.1
+    },
+    {
+      "pipeline": "dense",
+      "question": "What is the first response target for a priority one ticket?",
+      "rank": 1,
+      "retrieval_ms": 20.5
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "What is the first response target for a priority one ticket?",
+      "rank": 1,
+      "retrieval_ms": 1530.2
+    },
+    {
+      "pipeline": "dense",
+      "question": "Who owns overnight support escalation?",
+      "rank": 1,
+      "retrieval_ms": 18.1
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Who owns overnight support escalation?",
+      "rank": 1,
+      "retrieval_ms": 1886.4
+    },
+    {
+      "pipeline": "dense",
+      "question": "How frequently are outage updates sent?",
+      "rank": 1,
+      "retrieval_ms": 32.5
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "How frequently are outage updates sent?",
+      "rank": 1,
+      "retrieval_ms": 1816.3
+    },
+    {
+      "pipeline": "dense",
+      "question": "Where are customer incident notes stored?",
+      "rank": 1,
+      "retrieval_ms": 35.3
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Where are customer incident notes stored?",
+      "rank": 1,
+      "retrieval_ms": 1916.2
+    },
+    {
+      "pipeline": "dense",
+      "question": "When may a support case close?",
+      "rank": 1,
+      "retrieval_ms": 20.2
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "When may a support case close?",
+      "rank": 1,
+      "retrieval_ms": 1367.6
+    },
+    {
+      "pipeline": "dense",
+      "question": "What is the annual learning budget per employee?",
+      "rank": 1,
+      "retrieval_ms": 19.0
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "What is the annual learning budget per employee?",
+      "rank": 1,
+      "retrieval_ms": 1262.0
+    },
+    {
+      "pipeline": "dense",
+      "question": "Who approves a course reimbursement?",
+      "rank": 1,
+      "retrieval_ms": 15.9
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Who approves a course reimbursement?",
+      "rank": 1,
+      "retrieval_ms": 1325.9
+    },
+    {
+      "pipeline": "dense",
+      "question": "What evidence is required after a paid course?",
+      "rank": 1,
+      "retrieval_ms": 17.6
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "What evidence is required after a paid course?",
+      "rank": 1,
+      "retrieval_ms": 1359.3
+    },
+    {
+      "pipeline": "dense",
+      "question": "Can unused training credits roll over?",
+      "rank": 1,
+      "retrieval_ms": 20.5
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Can unused training credits roll over?",
+      "rank": 1,
+      "retrieval_ms": 1333.1
+    },
+    {
+      "pipeline": "dense",
+      "question": "When is the next grant window?",
+      "rank": 1,
+      "retrieval_ms": 23.1
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "When is the next grant window?",
+      "rank": 1,
+      "retrieval_ms": 1270.5
+    },
+    {
+      "pipeline": "dense",
+      "question": "Who verifies arriving pallets?",
+      "rank": 1,
+      "retrieval_ms": 17.0
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Who verifies arriving pallets?",
+      "rank": 1,
+      "retrieval_ms": 1205.7
+    },
+    {
+      "pipeline": "dense",
+      "question": "Which label identifies quarantined stock?",
+      "rank": 1,
+      "retrieval_ms": 14.6
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Which label identifies quarantined stock?",
+      "rank": 1,
+      "retrieval_ms": 1221.4
+    },
+    {
+      "pipeline": "dense",
+      "question": "How soon should delivery discrepancies be logged?",
+      "rank": 1,
+      "retrieval_ms": 21.4
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "How soon should delivery discrepancies be logged?",
+      "rank": 1,
+      "retrieval_ms": 1385.5
+    },
+    {
+      "pipeline": "dense",
+      "question": "Where are temperature-sensitive shipments taken?",
+      "rank": 1,
+      "retrieval_ms": 28.6
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Where are temperature-sensitive shipments taken?",
+      "rank": 1,
+      "retrieval_ms": 2132.6
+    },
+    {
+      "pipeline": "dense",
+      "question": "Which document closes a warehouse receipt?",
+      "rank": 1,
+      "retrieval_ms": 24.8
+    },
+    {
+      "pipeline": "hybrid_reranked",
+      "question": "Which document closes a warehouse receipt?",
+      "rank": 1,
+      "retrieval_ms": 2197.9
+    }
+  ]
+}

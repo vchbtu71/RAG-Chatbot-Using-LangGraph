@@ -1,264 +1,469 @@
 from __future__ import annotations
 
-import os
+import hmac
+import ipaddress
+import json
 import logging
+import os
+import queue
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Literal
+from urllib.parse import urlsplit
 from uuid import uuid4
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.concurrency import run_in_threadpool
+import requests
+from dotenv import load_dotenv
+load_dotenv()
+
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field
+from psycopg.errors import UniqueViolation
 
-from evaluation.capture import capture_for_latest_answer
-from evaluation.persistence import list_answer_snapshots, save_answer_snapshot
+from document_index import MAX_BYTES, SUFFIXES, index_document, remove_vectors
+from evaluation import persistence as evaluations
 from evaluation.routes import router as evaluation_router
+from evaluation.schemas import RetrievedContext
+from langgraph_rag_backend import MODELS, RESUME, chatbot
+from google_signin import router as signin_router
+from workspace import (check_owner, db, doc_list, initialize, limit, own_thread, password_hash,
+                       principal, revoke_session, rows, thread_lease, token, thread_owner)
 
-from langgraph_rag_backend import (
-    chatbot,
-    delete_thread as delete_chat_thread,
-    ingest_pdf,
-    is_roman_hinglish,
-    rewrite_answer_in_hinglish,
-    retrieve_all_threads,
-    thread_document_metadata,
-)
+LOG = logging.getLogger(__name__)
+DIST = Path(__file__).parent / "frontend/dist"
 
 
-ROOT = Path(__file__).resolve().parent
-_LOGGER = logging.getLogger(__name__)
-FRONTEND_DIST = ROOT / "frontend" / "dist"
-RESUME_FILE = ROOT / "frontend" / "public" / "Vivek_AI_Enginner.pdf"
-MAX_PDF_BYTES = 25 * 1024 * 1024
+@asynccontextmanager
+async def lifespan(app):
+    initialize()
+    yield
 
-app = FastAPI(title="LangGraph RAG Chatbot", version="1.0.0")
-app.include_router(evaluation_router)
 
-frontend_origins = [
-    origin.strip()
-    for origin in os.getenv("FRONTEND_ORIGINS", "").split(",")
-    if origin.strip()
-]
-frontend_origins.append("https://rag-chatbot-using-lang-graph.vercel.app")
+app = FastAPI(title="ContextIQ", lifespan=lifespan)
+origins = [value.strip() for value in os.getenv("FRONTEND_ORIGINS","http://localhost:5173").split(",") if value.strip()]
+if any(not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(?::[0-9]+)?", origin) for origin in origins):
+    raise RuntimeError("FRONTEND_ORIGINS must contain exact HTTP(S) origins.")
+if os.getenv("APP_ENV") == "production" and any(not origin.startswith("https://") for origin in origins):
+    raise RuntimeError("Production CORS origins must use HTTPS.")
+app.add_middleware(CORSMiddleware, allow_origins=origins,
+                   allow_headers=["Authorization","Content-Type","Accept"],
+                   allow_methods=["GET","POST","PUT","DELETE"])
+app.include_router(signin_router)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=list(dict.fromkeys(frontend_origins)),
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
-if (FRONTEND_DIST / "assets").is_dir():
-    app.mount(
-        "/assets",
-        StaticFiles(directory=FRONTEND_DIST / "assets"),
-        name="assets",
-    )
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # Pydantic's default error body can echo a submitted password or login verifier.
+    errors = [{key: issue[key] for key in ("loc", "msg", "type")} for issue in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
+
+
+@app.middleware("http")
+async def private_cache_control(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def evaluation_access(request: Request, uid=Depends(principal)):
+    args = request.path_params
+    if request.method == "POST":
+        limit("eval:"+uid, 6)
+        body = await request.json()
+        thread = body.get("conversation_id") if isinstance(body,dict) else None
+    elif "evaluation_id" in args:
+        run = evaluations.get_evaluation_run(args["evaluation_id"])
+        thread = run.conversation_id if run else None
+    elif "answer_id" in args:
+        snap = evaluations.get_answer_snapshot_by_id(args["answer_id"])
+        thread = snap.conversation_id if snap else None
+    else:
+        thread = args.get("conversation_id")
+    if not isinstance(thread, str):
+        raise HTTPException(404, "Conversation not found.")
+    check_owner(uid, thread)
+
+
+app.include_router(evaluation_router, dependencies=[Depends(evaluation_access)])
+private = APIRouter(prefix="/api/threads/{thread_id}", dependencies=[Depends(own_thread)])
+
+
+class Credentials(BaseModel):
+    name: str = Field(pattern=r"^[A-Za-z0-9_.-]{3,64}$")
+    password: str = Field(min_length=8,max_length=128)
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=10000)
+    message: str = Field(min_length=1,max_length=10000)
+    model: str = MODELS[0]
 
 
-def _content_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            part.get("text", "")
-            for part in content
-            if isinstance(part, dict) and part.get("type", "text") == "text"
-        )
-    return str(content)
+class Website(BaseModel):
+    url: str = Field(max_length=2048)
 
 
-def _thread_state(thread_id: str) -> list[Any]:
-    state = chatbot.get_state(
-        config={"configurable": {"thread_id": thread_id}}
-    )
-    return state.values.get("messages", [])
-
-
-def _thread_summary(thread_id: str) -> dict[str, Any]:
-    messages = _thread_state(thread_id)
-    first_user_message = next(
-        (
-            _content_text(message.content)
-            for message in messages
-            if isinstance(message, HumanMessage)
-        ),
-        "New chat",
-    )
-    title = " ".join(first_user_message.split()) or "New chat"
-    if len(title) > 48:
-        title = f"{title[:47].rstrip()}…"
-
-    return {
-        "id": thread_id,
-        "title": title,
-        "document": thread_document_metadata(thread_id),
-    }
+class Feedback(BaseModel):
+    rating: Literal["helpful","unhelpful","incorrect"]
+    report: str = Field(default="",max_length=2000)
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+def health():
+    return {"status":"ok"}
 
 
 @app.get("/api/resume")
-def download_resume() -> FileResponse:
-    if not RESUME_FILE.is_file():
-        raise HTTPException(status_code=404, detail="Resume file not found.")
-    return FileResponse(
-        RESUME_FILE,
-        media_type="application/pdf",
-        filename="Vivek_AI_Enginner.pdf",
-    )
+def resume():
+    return FileResponse(RESUME,media_type="application/pdf",filename=RESUME.name)
+
+
+@app.post("/api/session")
+def session(request: Request):
+    if not guests_enabled():
+        raise HTTPException(403, "Sign in to create a workspace.")
+    limit("guest:"+request.client.host, 15)
+    uid = str(uuid4())
+    with db() as conn:
+        conn.execute("INSERT INTO users(id) VALUES (?)",(uid,))
+    return {"token":token(uid),"id":uid}
+
+
+def guests_enabled():
+    return os.getenv("ALLOW_GUEST_SESSIONS", "false" if os.getenv("APP_ENV") == "production" else "true") == "true"
+
+
+@app.get("/api/auth/options")
+def auth_options():
+    return {"guest": guests_enabled(),
+            "google": all(os.getenv(key) for key in
+                          ("GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REDIRECT_URI","AUTH_FRONTEND_URL"))}
+
+
+@app.post("/api/logout", status_code=204)
+def logout(request: Request):
+    revoke_session(request)
+    return Response(status_code=204)
+
+
+@app.post("/api/account")
+def register(body: Credentials, uid=Depends(principal)):
+    limit("register:"+uid,5)
+    salt = secrets.token_bytes(16)
+    try:
+        with db() as conn:
+            changed = conn.execute("""UPDATE users SET name=?,password=?,salt=? WHERE id=? AND name IS NULL
+                AND NOT EXISTS (SELECT 1 FROM google_identities WHERE user_id=?)""",
+                (body.name.lower(),password_hash(body.password,salt),salt,uid,uid)).rowcount
+    except (sqlite3.IntegrityError, UniqueViolation):
+        raise HTTPException(409,"Username unavailable.") from None
+    if not changed:
+        raise HTTPException(409,"Workspace already has a username.")
+    return {"name":body.name}
+
+
+@app.post("/api/login")
+def login(body: Credentials, request: Request):
+    limit("login:"+request.client.host,12)
+    user = rows("SELECT * FROM users WHERE name=?",(body.name.lower(),))
+    candidate = password_hash(body.password, user[0]["salt"] if user else bytes(16))
+    if not user or not hmac.compare_digest(user[0]["password"],candidate):
+        raise HTTPException(401,"Invalid username or password.")
+    return {"token":token(user[0]["id"]),"id":user[0]["id"]}
+
+
+@app.get("/api/profile")
+def profile(uid=Depends(principal)):
+    user = rows("""SELECT COALESCE(g.display_name,u.name) AS name,g.email FROM users u
+        LEFT JOIN google_identities g ON g.user_id=u.id WHERE u.id=?""",(uid,))[0]
+    return {"id":uid,**user,"models":MODELS}
 
 
 @app.get("/api/threads")
-def list_threads() -> list[dict[str, Any]]:
-    thread_ids = retrieve_all_threads()
-    summaries = [_thread_summary(thread_id) for thread_id in thread_ids]
-    return [
-        summary
-        for summary in sorted(summaries, key=lambda row: row["title"].lower())
-        if summary["title"] != "New chat"
-    ]
+def list_threads(uid=Depends(principal)):
+    return rows("SELECT id,title FROM threads WHERE owner=? ORDER BY created DESC",(uid,))
 
 
 @app.post("/api/threads")
-def create_thread() -> dict[str, str]:
-    return {"id": str(uuid4()), "title": "New chat"}
+def create_thread(uid=Depends(principal)):
+    limit("thread:"+uid,30)
+    thread = str(uuid4())
+    with db() as conn:
+        conn.execute("INSERT INTO threads(id,owner,title,created) VALUES (?,?,?,?)",(thread,uid,"New chat",time.time()))
+    return {"id":thread,"title":"New chat"}
 
 
-@app.get("/api/threads/{thread_id}")
-def get_thread(thread_id: str) -> dict[str, Any]:
+@private.get("")
+def history(thread_id: str):
+    values = chatbot().get_state({"configurable":{"thread_id":thread_id}}).values
+    snapshots = {s.answer_id:s for s in evaluations.list_answer_snapshots(thread_id)}
     messages = []
-    snapshots = {
-        snapshot.answer_id: snapshot
-        for snapshot in list_answer_snapshots(thread_id)
-    }
-    for message in _thread_state(thread_id):
-        if isinstance(message, HumanMessage):
-            messages.append({"role": "user", "content": _content_text(message.content)})
-        elif isinstance(message, AIMessage) and message.content:
-            answer_id = message.id
-            snapshot = snapshots.get(answer_id) if answer_id else None
-            messages.append({
-                "role": "assistant",
-                "content": _content_text(message.content),
-                "answer_id": answer_id,
-                "evaluation_available": bool(snapshot and snapshot.contexts),
-            })
-
-    return {
-        "id": thread_id,
-        "messages": messages,
-        "document": thread_document_metadata(thread_id),
-    }
+    for item in values.get("messages",[]):
+        if isinstance(item,HumanMessage):
+            messages.append({"role":"user","content":item.text})
+        elif isinstance(item,AIMessage) and item.text and not item.tool_calls:
+            snap = snapshots.get(item.id)
+            messages.append({"role":"assistant","content":snap.answer if snap else item.text,"answer_id":item.id,
+                             "sources":snap.contexts if snap else [],"evaluation_available":bool(snap and snap.contexts)})
+    docs = doc_list(thread_id)
+    return {"id":thread_id,"messages":messages,"documents":docs,"document":docs[-1] if docs else {}}
 
 
-@app.delete("/api/threads/{thread_id}")
-def delete_thread(thread_id: str) -> dict[str, bool]:
-    delete_chat_thread(thread_id)
-    return {"deleted": True}
+def erase_document(thread, doc):
+    with db() as conn:
+        current = conn.execute("""UPDATE docs SET status='deleting' WHERE id=? AND thread=?
+            AND status!='indexing' RETURNING id""",(doc["id"],thread)).fetchone()
+    if not current:
+        raise HTTPException(409,"Wait for indexing to finish.")
+    remove_vectors(thread_owner(thread),thread,doc["id"])
+    with db() as conn:
+        conn.execute("DELETE FROM passages WHERE doc=? AND thread=?", (doc["id"],thread))
+        conn.execute("DELETE FROM docs WHERE id=? AND thread=?", (doc["id"],thread))
 
 
-@app.post("/api/threads/{thread_id}/pdf")
-async def upload_pdf(thread_id: str, file: UploadFile = File(...)) -> dict[str, Any]:
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Please choose a PDF file.")
+@private.delete("")
+def delete_thread(thread_id: str):
+    with thread_lease(thread_id):
+        for doc in doc_list(thread_id):
+            erase_document(thread_id,doc)
+        chatbot().checkpointer.delete_thread(thread_id)
+        evaluations.delete_conversation(thread_id)
+        with db() as conn:
+            conn.execute("DELETE FROM threads WHERE id=?",(thread_id,))
+    return {"deleted":True}
 
-    contents = await file.read(MAX_PDF_BYTES + 1)
-    if len(contents) > MAX_PDF_BYTES:
-        raise HTTPException(status_code=413, detail="PDF must be 25 MB or smaller.")
-    if not contents:
-        raise HTTPException(status_code=400, detail="The selected PDF is empty.")
 
+@private.get("/documents")
+def documents(thread_id: str):
+    return doc_list(thread_id)
+
+
+def enqueue(thread, filename, data, background, *, synchronous=False):
+    if not data or len(data)>MAX_BYTES:
+        raise HTTPException(413,"Choose a nonempty file of at most 25 MB.")
+    id_ = str(uuid4())
+    with thread_lease(thread), db() as conn:
+        conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) VALUES (?,?,?,'queued',?,?)",
+                     (id_,thread,filename,data,time.time()))
+    if synchronous:
+        index_document(id_)
+    else:
+        dispatch_index(id_,background)
+    return {"id":id_,"filename":filename,"status":"queued"}
+
+
+def dispatch_index(id_, background):
     try:
-        result = await run_in_threadpool(
-            ingest_pdf,
-            contents,
-            thread_id,
-            file.filename,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"Could not index PDF: {exc}") from exc
+        if os.getenv("REDIS_URL"):
+            from jobs import run_index
+            run_index.delay(id_)
+        else:
+            background.add_task(index_document,id_)
+    except Exception:
+        with db() as conn:
+            conn.execute("UPDATE docs SET status='failed',error='Index queue unavailable.' WHERE id=?",(id_,))
+        raise HTTPException(503,"Index queue unavailable.") from None
 
-    return result
+
+@private.post("/documents/{doc_id}/retry",status_code=202)
+def retry_document(thread_id: str, doc_id: str, background: BackgroundTasks, uid=Depends(principal)):
+    limit("upload:"+uid,12)
+    with thread_lease(thread_id), db() as conn:
+        result = conn.execute("""UPDATE docs SET status='queued',created=?,error=NULL WHERE id=? AND thread=?
+            AND status='failed' AND original IS NOT NULL RETURNING id""",(time.time(),doc_id,thread_id)).fetchone()
+    if not result:
+        raise HTTPException(404,"Retriable document unavailable.")
+    dispatch_index(doc_id,background)
+    return {"id":doc_id,"status":"queued"}
 
 
-@app.post("/api/threads/{thread_id}/messages")
-async def send_message(thread_id: str, request: ChatRequest) -> dict[str, Any]:
-    message_text = request.message.strip()
-    if not message_text:
-        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+@private.post("/documents",status_code=202)
+async def upload(thread_id: str, background: BackgroundTasks, file: UploadFile=File(...), uid=Depends(principal)):
+    limit("upload:"+uid,12)
+    filename = Path((file.filename or "").replace("\\","/")).name[:255]
+    if Path(filename).suffix.lower() not in SUFFIXES:
+        raise HTTPException(415,"Unsupported document format.")
+    return enqueue(thread_id,filename,await file.read(MAX_BYTES+1),background)
 
+
+@private.post("/pdf")
+def legacy_pdf(thread_id: str, file: UploadFile=File(...), uid=Depends(principal)):
+    limit("upload:"+uid,12)
+    name = Path(file.filename or "").name
+    if Path(name).suffix.lower() != ".pdf":
+        raise HTTPException(415,"Choose a PDF.")
+    item = enqueue(thread_id,name,file.file.read(MAX_BYTES+1),None,synchronous=True)
+    result = next(d for d in doc_list(thread_id) if d["id"]==item["id"])
+    if result["status"]!="ready":
+        raise HTTPException(422,result["error"])
+    return {**result,"documents":result["pages"]}
+
+
+@private.post("/websites",status_code=202)
+def website(thread_id: str, body: Website, background: BackgroundTasks, uid=Depends(principal)):
+    limit("upload:"+uid,12)
     try:
-        result = await run_in_threadpool(
-            chatbot.invoke,
-            {"messages": [HumanMessage(content=message_text)]},
-            {"configurable": {"thread_id": thread_id}},
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"The assistant could not respond: {exc}") from exc
+        url = urlsplit(body.url)
+        hostname = (url.hostname or "").rstrip(".").lower()
+        if url.scheme != "https" or "." not in hostname or url.username or url.password or url.port not in (None,443):
+            raise ValueError()
+        if hostname.endswith((".localhost",".local",".internal",".test",".invalid")):
+            raise ValueError()
+        if all(part.isdecimal() for part in hostname.split(".")) and not ipaddress.ip_address(hostname).is_global:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(422,"Enter a public HTTPS website.")
+    key = os.getenv("TAVILY_API_KEY")
+    if not key:
+        raise HTTPException(503,"Website import requires Tavily.")
+    try:
+        res = requests.post("https://api.tavily.com/extract",headers={"Authorization":"Bearer "+key},
+                            json={"urls":[body.url],"format":"markdown"},timeout=30)
+        res.raise_for_status()
+        content = res.json()["results"][0]["raw_content"]
+    except (requests.RequestException,KeyError,IndexError,ValueError):
+        raise HTTPException(422,"Could not extract this website.") from None
+    return enqueue(thread_id,url.hostname+".md",(body.url+"\n\n"+content).encode(),background)
 
-    answer_message, contexts = capture_for_latest_answer(result.get("messages", []))
-    answer = (
-        _content_text(answer_message.content)
-        if answer_message
-        else "I couldn't generate a response. Please try again."
-    )
-    answer_id = answer_message.id if answer_message and answer_message.id else str(uuid4())
 
-    contains_devanagari = any("\u0900" <= character <= "\u097f" for character in answer)
-    if is_roman_hinglish(message_text) and contains_devanagari:
+@private.get("/documents/{doc_id}/preview")
+def preview(thread_id: str, doc_id: str, page: int = 1):
+    import pymupdf
+
+    docs = rows("SELECT filename,original FROM docs WHERE id=? AND thread=?",(doc_id,thread_id))
+    if not docs or not docs[0]["filename"].lower().endswith(".pdf") or not docs[0]["original"]:
+        raise HTTPException(404,"Original PDF unavailable.")
+    try:
+        with pymupdf.open(stream=docs[0]["original"],filetype="pdf") as pdf:
+            if not 1 <= page <= len(pdf) or pdf.needs_pass:
+                raise ValueError()
+            selected = pdf[page-1]
+            scale = min(2, 1400 / max(selected.rect.width,selected.rect.height))
+            image = selected.get_pixmap(matrix=pymupdf.Matrix(scale,scale),alpha=False).tobytes("png")
+    except (ValueError, RuntimeError):
+        raise HTTPException(422,"This PDF page could not be rendered.") from None
+    return Response(image,media_type="image/png",
+                    headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+
+
+@private.delete("/documents/{doc_id}")
+def delete_document(thread_id: str, doc_id: str):
+    with thread_lease(thread_id):
+        doc = next((d for d in doc_list(thread_id) if d["id"]==doc_id),None)
+        if not doc:
+            raise HTTPException(404,"Document not found.")
+        erase_document(thread_id,doc)
+    return {"deleted":True}
+
+
+def run_turn(uid, thread, body, listener):
+    with thread_lease(thread):
+        check_owner(uid, thread)
+        started = time.perf_counter()
+        meter = UsageMetadataCallbackHandler()
+        config = {"configurable":{"thread_id":thread,"user_id":uid,"model":body.model,"listener":listener},
+                  "callbacks":[meter],"run_name":"ContextIQ chat","tags":["contextiq"]}
+        result = chatbot().invoke({"messages":[HumanMessage(content=body.message.strip())]},config)
+        answer = result["messages"][-1]
+        contexts = [RetrievedContext(**e) for e in result.get("evidence",[])]
+        evaluations.save_answer_snapshot(answer_id=answer.id,conversation_id=thread,question=body.message,
+                                         answer=answer.text,contexts=contexts)
+        latency = round(1000*(time.perf_counter()-started))
+        counts = list(meter.usage_metadata.values())
+        inp = sum(m["input_tokens"] for m in counts) if counts else None
+        out = sum(m["output_tokens"] for m in counts) if counts else None
+        rates = model_prices().get(body.model)
+        cost = (inp*rates[0]+out*rates[1])/1e6 if rates and counts else None
+        with db() as conn:
+            conn.execute("""INSERT INTO usage(answer,thread,model,latency,inputs,outputs,cost,retrieved)
+                         VALUES (?,?,?,?,?,?,?,?)""",(answer.id,thread,body.model,latency,inp,out,cost,len(contexts)))
+            conn.execute("UPDATE threads SET title=? WHERE id=? AND title='New chat'",(body.message.strip()[:48],thread))
+        return {"answer":answer.text,"answer_id":answer.id,"sources":[c.model_dump() for c in contexts],
+                "evaluation_available":bool(contexts),"latency_ms":latency,"input_tokens":inp,"output_tokens":out,"cost_usd":cost}
+
+
+def model_prices():
+    try:
+        return {name: (float(input_rate), float(output_rate))
+                for name, (input_rate, output_rate) in json.loads(os.getenv("MODEL_PRICES_JSON","{}")).items()}
+    except (AttributeError, TypeError, ValueError):
+        LOG.warning("MODEL_PRICES_JSON must map model names to input and output rates.")
+        return {}
+
+
+@private.post("/messages")
+def send(thread_id: str, body: ChatRequest, request: Request, uid=Depends(principal)):
+    limit("chat:"+uid,20)
+    if not body.message.strip() or body.model not in MODELS:
+        raise HTTPException(422,"Enter a message and select a supported model.")
+    if "application/x-ndjson" not in request.headers.get("accept",""):
         try:
-            rewritten = await run_in_threadpool(
-                rewrite_answer_in_hinglish,
-                message_text,
-                answer,
-            )
-            if rewritten and not any("\u0900" <= char <= "\u097f" for char in rewritten):
-                answer = rewritten
-        except Exception:
-            # Keep the original answer if the optional script correction call fails.
-            pass
-
-    capture_saved = False
-    if answer_message:
+            return run_turn(uid,thread_id,body,lambda *_:None)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            LOG.warning("Chat failed (%s)",type(exc).__name__)
+            raise HTTPException(502,"Chat failed. Check the model provider and workspace services.") from None
+    events = queue.Queue()
+    def emit(kind,value):
+        events.put(json.dumps({"type":kind,"value":value})+"\n")
+    def produce():
         try:
-            save_answer_snapshot(
-                answer_id=answer_id,
-                conversation_id=thread_id,
-                question=message_text,
-                answer=answer,
-                contexts=contexts,
-            )
-            capture_saved = True
-        except Exception:
-            # Do not turn a successful graph response into a chat failure if the
-            # separate evaluation store is temporarily unavailable.
-            _LOGGER.exception("Could not save evaluation capture for answer %s", answer_id)
+            emit("answer",run_turn(uid,thread_id,body,emit))
+        except Exception as exc:
+            LOG.warning("Chat failed (%s)",type(exc).__name__)
+            emit("error",exc.detail if isinstance(exc,HTTPException) else "Chat failed. Check the model provider and workspace services.")
+        finally:
+            events.put(None)
+    threading.Thread(target=produce,daemon=True).start()
+    return StreamingResponse(iter(events.get,None),media_type="application/x-ndjson",
+                             headers={"Cache-Control":"no-store","X-Accel-Buffering":"no"})
 
-    return {
-        "answer": answer,
-        "answer_id": answer_id,
-        "evaluation_available": bool(capture_saved and contexts),
-    }
+
+@private.put("/feedback/{answer_id}")
+def feedback(thread_id: str,answer_id: str,body: Feedback):
+    with db() as conn:
+        changed = conn.execute("UPDATE usage SET feedback=?,report=? WHERE thread=? AND answer=?",
+                               (body.rating,body.report,thread_id,answer_id)).rowcount
+    if not changed:
+        raise HTTPException(404,"Answer not found.")
+    return {"saved":True}
+
+
+@app.get("/api/analytics")
+def analytics(uid=Depends(principal)):
+    usage = rows("""SELECT COUNT(*) AS answers,AVG(latency) AS latency_ms,SUM(inputs) AS input_tokens,
+                 SUM(outputs) AS output_tokens,SUM(cost) AS estimated_usd,COUNT(cost) AS priced_answers,
+                 AVG(retrieved) AS passages,COUNT(feedback) AS feedback FROM usage u JOIN threads t ON t.id=u.thread
+                 WHERE t.owner=?""",(uid,))[0]
+    scores = {}
+    for thread in list_threads(uid):
+        for run in evaluations.list_evaluation_runs_for_conversation(thread["id"]):
+            result = evaluations.get_evaluation_result(run.evaluation_id)
+            for m in result.metrics if result else []:
+                if m.score is not None:
+                    scores.setdefault(m.metric_name,[]).append(m.score)
+    return {**usage,"metrics":{k:sum(v)/len(v) for k,v in scores.items()}}
+
+
+app.include_router(private)
+if (DIST/"assets").is_dir():
+    app.mount("/assets",StaticFiles(directory=DIST/"assets"),name="assets")
 
 
 @app.get("/")
-def frontend() -> FileResponse:
-    index_file = FRONTEND_DIST / "index.html"
-    if not index_file.is_file():
-        raise HTTPException(
-            status_code=503,
-            detail="Build the React app with `npm run build` in the frontend folder.",
-        )
-    return FileResponse(index_file)
+def frontend():
+    if not (DIST/"index.html").is_file():
+        raise HTTPException(503,"Build the frontend first.")
+    return FileResponse(DIST/"index.html")

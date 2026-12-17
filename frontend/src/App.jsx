@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { api, API_URL, initializeSession, jsonBody, streamAnswer } from "./client.js";
+import { Account, Analytics, DocumentList, Sources } from "./WorkspaceTools.jsx";
 import ReactMarkdown from "react-markdown";
+import "./workspace.css";
 import remarkGfm from "remark-gfm";
 import EvaluateAnswerButton from "./evaluation/components/EvaluateAnswerButton.jsx";
 import EvaluationPanel from "./evaluation/components/EvaluationPanel.jsx";
@@ -36,26 +39,6 @@ const themes = [
   { id: "charcoal", name: "Charcoal & Gold", description: "Plain black with a gold accent." },
 ];
 
-const API_URL = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
-
-async function api(path, options = {}) {
-  let response;
-  try {
-    response = await fetch(`${API_URL}/api${path}`, options);
-  } catch {
-    const isLocal = ["localhost", "127.0.0.1"].includes(window.location.hostname);
-    if (!API_URL && !isLocal) {
-      throw new Error("The API address is not configured. Set VITE_API_URL to your deployed backend URL, then redeploy the frontend.");
-    }
-    throw new Error("Could not reach the API. Check that the backend is running and that its URL and CORS settings are configured correctly.");
-  }
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(body.detail || `Request failed (${response.status})`);
-  }
-  return response.json();
-}
-
 function normalizeAssistantMarkdown(content) {
   const markdown = typeof content === "string" ? content : String(content ?? "");
   return markdown.replace(/<br\s*\/?>/gi, (tag, offset, source) => {
@@ -69,14 +52,39 @@ function normalizeAssistantMarkdown(content) {
   });
 }
 
+function citePassages(answerId, count) {
+  return () => (tree) => {
+    function visit(node) {
+      if (!node.children || node.type === "link") return;
+      node.children = node.children.flatMap(child => {
+        if (child.type !== "text") {
+          visit(child);
+          return [child];
+        }
+        return child.value.split(/(\[\d+\])/).filter(Boolean).map(text => {
+          const number = Number(text.slice(1,-1));
+          if (!/^\[\d+\]$/.test(text) || number < 1 || number > count) return {type:"text",value:text};
+          return {type:"link",url:"#source-"+answerId+"-"+number,children:[{type:"text",value:text}]};
+        });
+      });
+    }
+    visit(tree);
+  };
+}
+
 function App() {
   const [threads, setThreads] = useState([]);
-  const [threadId, setThreadId] = useState(() => localStorage.getItem("nova-thread-id") || crypto.randomUUID());
+  const [threadId, setThreadId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [evaluationAnswer, setEvaluationAnswer] = useState(null);
   const [draft, setDraft] = useState("");
-  const [file, setFile] = useState(null);
-  const [uploadedDocument, setUploadedDocument] = useState(null);
+  const [docs, setDocs] = useState([]);
+  const [profile, setProfile] = useState(null);
+  const [model, setModel] = useState("");
+  const [activity, setActivity] = useState("");
+  const [partial, setPartial] = useState("");
+  const [loading, setLoading] = useState(true);
+  const navigation = useRef(0);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
@@ -89,23 +97,39 @@ function App() {
   const themeMenuRef = useRef(null);
 
   useEffect(() => {
-    api("/threads")
-      .then(async (availableThreads) => {
-        setThreads(availableThreads);
-        const savedThreadId = localStorage.getItem("nova-thread-id");
-        if (savedThreadId && availableThreads.some((thread) => thread.id === savedThreadId)) {
-          await openThread(savedThreadId);
-        } else if (savedThreadId) {
-          localStorage.removeItem("nova-thread-id");
-          setThreadId(crypto.randomUUID());
-        }
-      })
-      .catch((reason) => setError(reason.message));
+    let active = true;
+    function clearWorkspace() {
+      ++navigation.current;
+      setProfile(null); setThreads([]); setThreadId(null); setMessages([]);
+      setDocs([]); setEvaluationAnswer(null); setDraft(""); setPartial(""); setActivity("");
+      // Drop outstanding fetches and streams before another workspace can load.
+      window.location.reload();
+    }
+    window.addEventListener("contextiq-session-expired", clearWorkspace);
+    initializeSession().then(() => api("/profile")).then(async (user) => {
+      const list = await api("/threads");
+      if (!active) return;
+      setThreads(list); setProfile(user); setModel(user.models[0]);
+      const saved = sessionStorage.getItem("nova-thread-id");
+      if (list.some(t => t.id === saved)) await openThread(saved);
+    }).catch(e => { if (active && e.status !== 401) setError(e.message); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; window.removeEventListener("contextiq-session-expired", clearWorkspace); };
   }, []);
 
   useEffect(() => {
-    localStorage.setItem("nova-thread-id", threadId);
+    if (threadId) sessionStorage.setItem("nova-thread-id", threadId);
+
   }, [threadId]);
+
+  const pending = docs.some(d => ["queued","indexing"].includes(d.status));
+  useEffect(() => {
+    if (!pending || !threadId) return;
+    let active = true;
+    const interval = setInterval(() => api("/threads/"+threadId+"/documents").then(list => {
+      if (active) setDocs(list);
+    }).catch(e => { if (active) setError(e.message); }), 1500);
+    return () => { active = false; clearInterval(interval); };
+  }, [threadId,pending]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -132,108 +156,95 @@ function App() {
     };
   }, [themeOpen]);
 
+
   async function openThread(id) {
-    setEvaluationAnswer(null);
-    setThreadId(id);
-    setError("");
-    setFile(null);
-    setSidebarOpen(false);
+    const version = ++navigation.current;
+    setLoading(true); setEvaluationAnswer(null); setError(""); setSidebarOpen(false);
     try {
-      const data = await api(`/threads/${id}`);
-      setMessages(data.messages);
-      setUploadedDocument(data.document?.filename ? data.document : null);
-    } catch (reason) {
-      setMessages([]);
-      setUploadedDocument(null);
-      setError(reason.message);
-    }
+      const data = await api("/threads/"+id);
+      if (version === navigation.current) {
+        setThreadId(id); setMessages(data.messages); setDocs(data.documents || []); setDraft("");
+      }
+    } catch (e) { setError(e.message); }
+    finally { if (version === navigation.current) setLoading(false); }
   }
 
-  async function newThread() {
-    try {
-      const thread = await api("/threads", { method: "POST" });
-      setThreadId(thread.id);
-      setMessages([]);
-      setEvaluationAnswer(null);
-      setUploadedDocument(null);
-      setFile(null);
-      setDraft("");
-      setError("");
-      setSidebarOpen(false);
-    } catch (reason) {
-      setError(reason.message);
-    }
+  function newThread() {
+    ++navigation.current;
+    setThreadId(null); sessionStorage.removeItem("nova-thread-id");
+    setMessages([]); setDocs([]); setEvaluationAnswer(null);
+    setDraft(""); setError(""); setSidebarOpen(false);
+  }
+
+  async function ensureThread() {
+    if (threadId) return threadId;
+    const thread = await api("/threads", {method:"POST"});
+    setThreadId(thread.id); setThreads(list => [thread,...list]);
+    return thread.id;
   }
 
   async function deleteThread(id, title) {
-    if (!window.confirm(`Delete "${title}"? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete "${title}"?`)) return;
+    setLoading(true);
     try {
-      await api(`/threads/${id}`, { method: "DELETE" });
-      setThreads((current) => current.filter((thread) => thread.id !== id));
-      if (threadId === id) {
-        setEvaluationAnswer(null);
-        setThreadId(crypto.randomUUID());
-        setMessages([]);
-        setUploadedDocument(null);
-        setFile(null);
-        setDraft("");
+      await api("/threads/"+id, {method:"DELETE"});
+      setThreads(list => list.filter(t => t.id !== id));
+      if (threadId === id) newThread();
+    } catch (e) {setError(e.message);}
+    finally {setLoading(false);}
+  }
+
+  async function attach(files, url) {
+    setUploading(true); setError("");
+    let id;
+    try {
+      id = await ensureThread();
+      if (url) await api("/threads/"+id+"/websites",jsonBody({url}));
+      else for (const file of files) {
+        const form = new FormData(); form.append("file",file);
+        await api("/threads/"+id+"/documents",{method:"POST",body:form});
       }
-      setError("");
-    } catch (reason) {
-      setError(reason.message);
+      return true;
+    } catch(e) {setError(e.message); return false;}
+    finally {
+      try { if(id) setDocs(await api("/threads/"+id+"/documents")); }
+      catch(e) {setError(e.message);}
+      setUploading(false); setFileInputKey(k=>k+1);
     }
+  }
+
+  async function deleteDoc(id) {
+    try {
+      await api("/threads/"+threadId+"/documents/"+id,{method:"DELETE"});
+      setDocs(list => list.filter(d=>d.id!==id));
+    } catch(e) {setError(e.message);}
+  }
+
+  async function retryDoc(id) {
+    try {
+      await api("/threads/"+threadId+"/documents/"+id+"/retry",{method:"POST"});
+      setDocs(await api("/threads/"+threadId+"/documents"));
+    } catch(e) {setError(e.message);}
   }
 
   async function sendMessage(text = draft) {
     const prompt = text.trim();
-    if ((!prompt && !file) || busy || uploading) return;
-    setError("");
-    setDraft("");
-    setBusy(true);
-
-    let nextMessages = messages;
+    if (!prompt || locked || pending) return;
+    setError(""); setDraft(""); setBusy(true); setPartial(""); setActivity("Starting");
     try {
-      if (file) {
-        setUploading(true);
-        const form = new FormData();
-        form.append("file", file);
-        const indexed = await api(`/threads/${threadId}/pdf`, {
-          method: "POST",
-          body: form,
-        });
-        setUploadedDocument(indexed);
-        setFile(null);
-        setFileInputKey((value) => value + 1);
-        setUploading(false);
-      }
-
-      const userText = prompt || "I've uploaded a PDF. Please summarize it.";
-      nextMessages = [...messages, { role: "user", content: userText }];
-      setMessages(nextMessages);
-
-      const result = await api(`/threads/${threadId}/messages`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: userText }),
+      const id = await ensureThread();
+      setMessages([...messages,{role:"user",content:prompt}]);
+      const result = await streamAnswer("/threads/"+id+"/messages",{message:prompt,model}, event => {
+        if (event.type === "token") setPartial(s=>s+event.value);
+        if (event.type === "activity") setActivity(event.value);
       });
-      setMessages([...nextMessages, {
-        role: "assistant",
-        content: result.answer,
-        answer_id: result.answer_id,
-        evaluation_available: result.evaluation_available,
-      }]);
-
-      const refreshed = await api("/threads");
-      setThreads(refreshed);
-    } catch (reason) {
-      setUploading(false);
-      setError(reason.message);
-      if (nextMessages !== messages) setMessages(nextMessages);
-    } finally {
-      setBusy(false);
-    }
+      setMessages(list=>[...list,{...result,role:"assistant",content:result.answer}]);
+      setThreads(await api("/threads"));
+    } catch (e) {setError(e.message); setDraft(prompt);}
+    finally {setBusy(false); setPartial(""); setActivity("");}
   }
 
+  const locked = busy || uploading || loading || !profile;
   function handleComposerKeyDown(event) {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -276,20 +287,22 @@ function App() {
       {sidebarOpen && <button className="mobile-scrim" aria-label="Close menu" onClick={() => setSidebarOpen(false)} />}
       <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
         <div className="brand-row">
-          <button className="brand-home" onClick={newThread} title="Go to home" aria-label="AI Chatbot home">
+          <button className="brand-home" disabled={locked} onClick={newThread} title="Go to home" aria-label="ContextIQ home">
             <div className="brand-mark"><Sparkles size={17} strokeWidth={2.3} /></div>
-            <span className="brand-name">AI Chatbot</span>
+            <span className="brand-name">ContextIQ</span>
           </button>
           <button className="icon-button sidebar-close" aria-label="Close menu" onClick={() => setSidebarOpen(false)}><X size={18} /></button>
         </div>
 
-        <button className="new-chat" onClick={newThread}>
+        <button className="new-chat" disabled={locked} onClick={newThread}>
           <Plus size={17} /> <span>New conversation</span>
         </button>
 
         <div className="sidebar-label">YOUR WORKSPACE</div>
         <div className="sidebar-nav-item active"><MessageSquare size={16} /><span>Conversations</span></div>
 
+        <DocumentList docs={docs} disabled={locked} onDelete={deleteDoc} onRetry={retryDoc} onWebsite={url=>attach([],url)} />
+        <Analytics onError={setError} />
         <div className="history-heading">
           <span>Recent</span><span className="history-count">{threads.length}</span>
         </div>
@@ -301,7 +314,7 @@ function App() {
               <button
                 className={`thread-item ${thread.id === threadId ? "selected" : ""}`}
                 title={thread.title}
-                onClick={() => openThread(thread.id)}
+                disabled={locked} onClick={() => openThread(thread.id)}
               >
                 <MessageSquare size={15} />
                 <span>{thread.title}</span>
@@ -311,7 +324,7 @@ function App() {
                 type="button"
                 title={`Delete ${thread.title}`}
                 aria-label={`Delete ${thread.title}`}
-                onClick={() => deleteThread(thread.id, thread.title)}
+                disabled={locked} onClick={() => deleteThread(thread.id, thread.title)}
               >
                 <Trash2 size={14} />
               </button>
@@ -350,7 +363,7 @@ function App() {
 
         <div className="sidebar-footer">
           <div className="avatar">V</div>
-          <div className="profile-copy"><strong>Workspace</strong><span>Personal account</span></div>
+          <Account profile={profile} onError={setError} />
           <span className="online-dot" />
         </div>
       </aside>
@@ -360,7 +373,8 @@ function App() {
         <header className="topbar">
           <button className="icon-button menu-toggle" aria-label="Open menu" onClick={() => setSidebarOpen(true)}><Menu size={19} /></button>
           <div className="topbar-right">
-            <span className="status-dot" /> AI assistant <span className="topbar-model">· Groq</span>
+            <label htmlFor="model">Groq model</label><select id="model" value={model} disabled={locked} onChange={e=>setModel(e.target.value)}>
+              {profile?.models.map(m=><option key={m}>{m}</option>)}</select>
             <div className="theme-control" ref={themeMenuRef}>
               <button
                 className={`theme-trigger ${themeOpen ? "theme-trigger-open" : ""}`}
@@ -384,7 +398,7 @@ function App() {
               <p className="welcome-copy">A clear space to think, explore, and get things done.<br />Bring a document or start with a simple question.</p>
               <div className="suggestion-grid">
                 {suggestions.map((item, index) => (
-                  <button className="suggestion-card" key={item.title} onClick={() => sendMessage(item.prompt)}>
+                  <button className="suggestion-card" key={item.title} disabled={locked || pending} onClick={() => sendMessage(item.prompt)}>
                     <span className={`suggestion-icon icon-${index}`}><item.icon size={16} strokeWidth={1.9} /></span>
                     <span className="suggestion-title">{item.title}</span>
                     <span className="suggestion-go"><ArrowUpRight size={13} /></span>
@@ -400,16 +414,25 @@ function App() {
                     {message.role === "assistant" ? <Sparkles size={15} /> : "V"}
                   </div>
                   <div className="message-body">
-                    <div className="message-author">{message.role === "assistant" ? "AI Chatbot" : "You"}</div>
+                    <div className="message-author">{message.role === "assistant" ? "ContextIQ" : "You"}</div>
                     {message.role === "assistant" ? (
                       <div className="message-content assistant-markdown">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                        <ReactMarkdown remarkPlugins={[remarkGfm, citePassages(message.answer_id,message.sources?.length || 0)]}
+                          disallowedElements={["img"]} components={{a: ({node,href,...props}) =>
+                            <a {...props} href={href} onClick={() => {
+                              if (href?.startsWith("#source-")) {
+                                const details = document.getElementById(href.slice(1))?.closest("details");
+                                if (details) details.open = true;
+                              }
+                            }} />
+                          }}>
                           {normalizeAssistantMarkdown(message.content)}
                         </ReactMarkdown>
                       </div>
                     ) : (
                       <div className="message-content">{message.content}</div>
                     )}
+                    {message.role === "assistant" && <Sources sources={message.sources} threadId={threadId} answerId={message.answer_id} onError={setError} />}
                     {message.role === "assistant" && (
                       <EvaluateAnswerButton
                         answerId={message.answer_id}
@@ -422,7 +445,7 @@ function App() {
               {busy && (
                 <article className="message-row assistant">
                   <div className="message-avatar assistant-avatar"><Sparkles size={15} /></div>
-                  <div className="message-body"><div className="message-author">AI Chatbot</div><div className="thinking"><span /><span /><span /><em>{uploading ? "Reading your document" : "Thinking"}</em></div></div>
+                  <div className="message-body"><div className="message-author">ContextIQ</div>{partial && <div className="message-content">{partial}</div>}<div className="thinking" role="status"><span /><span /><span /><em>{activity}</em></div></div>
                 </article>
               )}
               <div ref={bottomRef} />
@@ -431,12 +454,7 @@ function App() {
         </section>
 
         <div className="composer-area">
-          {uploadedDocument && (
-            <div className="document-pill"><FileText size={15} /><span>{uploadedDocument.filename}</span><span className="document-pages">{uploadedDocument.documents} pages</span><Check size={14} className="document-check" /></div>
-          )}
-          {file && (
-            <div className="file-preview"><FileText size={15} /><span>{file.name}</span><button className="icon-button remove-file" aria-label="Remove file" onClick={() => { setFile(null); setFileInputKey((value) => value + 1); }}><X size={15} /></button></div>
-          )}
+          {(uploading || pending) && <div className="document-pill" role="status">{uploading ? "Uploading documents…" : "Indexing documents…"}</div>}
           {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div>}
           <div className="composer">
             <textarea
@@ -444,31 +462,31 @@ function App() {
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={handleComposerKeyDown}
-              placeholder="Message AI Chatbot…"
+              placeholder="Message ContextIQ…"
               rows={1}
-              aria-label="Message AI Chatbot"
-              disabled={busy}
+              aria-label="Message ContextIQ"
+              disabled={locked}
             />
             <div className="composer-toolbar">
               <div className="composer-tools">
-                <label className={`attach-button ${busy ? "disabled" : ""}`} title="Attach a PDF">
+                <label className={`attach-button ${busy ? "disabled" : ""}`} title="Attach documents">
                   <Paperclip size={16} />
                   <input
                     key={fileInputKey}
                     type="file"
-                    accept="application/pdf,.pdf"
-                    disabled={busy}
-                    onChange={(event) => setFile(event.target.files?.[0] || null)}
+                    multiple accept=".pdf,.docx,.xlsx,.csv,.jpg,.jpeg,.png,.webp,.txt,.md,.html,.htm"
+                    disabled={locked}
+                    aria-label="Attach documents" onChange={(event) => attach(Array.from(event.target.files || []))}
                   />
                 </label>
-                <span className="composer-hint">Attach a PDF to ask about it</span>
+                <span className="composer-hint">Attach documents to compare sources</span>
               </div>
-              <button className="send-button" onClick={() => sendMessage()} disabled={busy || (!draft.trim() && !file)} aria-label="Send message">
+              <button className="send-button" onClick={() => sendMessage()} disabled={locked || pending || !draft.trim()} aria-label="Send message">
                 {busy ? <LoaderCircle size={17} className="spin" /> : <ArrowUp size={18} />}
               </button>
             </div>
           </div>
-          <div className="composer-disclaimer">AI Chatbot can make mistakes. Verify important information.</div>
+          <div className="composer-disclaimer">ContextIQ can make mistakes. Verify important information.</div>
         </div>
         <button className="scroll-bottom" aria-label="Scroll to latest" onClick={() => bottomRef.current?.scrollIntoView({ behavior: "smooth" })}><ArrowDown size={15} /></button>
       </main>

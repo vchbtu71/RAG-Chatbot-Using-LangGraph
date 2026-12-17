@@ -1,0 +1,188 @@
+"""Workspace ownership, document catalog, local lexical index and usage records."""
+import hashlib
+import os
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from functools import lru_cache
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import HTTPException, Request
+
+DATA = Path(os.getenv("CONTEXTIQ_DATA", ".data"))
+DATA.mkdir(parents=True, exist_ok=True)
+
+def postgres_enabled():
+    return bool(os.getenv("DATABASE_URL"))
+
+
+@lru_cache(maxsize=2)
+def workspace_pool(url):
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+
+    return ConnectionPool(url, min_size=1, max_size=8, kwargs={"row_factory": dict_row}, open=True)
+
+
+class PostgresWorkspace:
+    """Use the workspace's parameterized SQL with psycopg placeholders."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, sql, params=()):
+        return self.conn.execute(sql.replace("?", "%s"), params, prepare=False)
+
+    def executemany(self, sql, params):
+        with self.conn.cursor() as cursor:
+            cursor.executemany(sql.replace("?", "%s"), params)
+
+
+@contextmanager
+def db():
+    if url := os.getenv("DATABASE_URL"):
+        with workspace_pool(url).connection() as conn:
+            yield PostgresWorkspace(conn)
+        return
+    conn = sqlite3.connect(DATA / "workspace.sqlite", timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def initialize():
+    if os.getenv("APP_ENV") == "production" and not postgres_enabled():
+        raise RuntimeError("Production requires DATABASE_URL for workspace ownership and sessions.")
+    with db() as conn:
+        schema = """
+            CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, name TEXT UNIQUE, password BLOB, salt BLOB);
+            CREATE TABLE IF NOT EXISTS google_identities(subject TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL UNIQUE REFERENCES users(id), email TEXT NOT NULL, display_name TEXT);
+            CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+                expires REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS session_expiration ON sessions(expires);
+            CREATE TABLE IF NOT EXISTS oauth_flows(state TEXT PRIMARY KEY, browser TEXT NOT NULL,
+                nonce TEXT NOT NULL, verifier TEXT NOT NULL, challenge TEXT NOT NULL, expires REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS login_tickets(digest TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+                challenge TEXT NOT NULL, expires REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, owner TEXT REFERENCES users(id), title TEXT,
+                lease TEXT, lease_until REAL DEFAULT 0, created REAL);
+            CREATE INDEX IF NOT EXISTS owned_threads ON threads(owner,created);
+            CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY, thread TEXT REFERENCES threads(id) ON DELETE CASCADE,
+                filename TEXT, status TEXT, pages INTEGER DEFAULT 0, chunks INTEGER DEFAULT 0, error TEXT,
+                original BLOB, created REAL);
+            CREATE INDEX IF NOT EXISTS thread_docs ON docs(thread);
+            CREATE TABLE IF NOT EXISTS usage(answer TEXT PRIMARY KEY, thread TEXT REFERENCES threads(id) ON DELETE CASCADE,
+                model TEXT, latency REAL, inputs INTEGER, outputs INTEGER, cost REAL, retrieved INTEGER,
+                feedback TEXT, report TEXT);
+            CREATE TABLE IF NOT EXISTS limits(key TEXT PRIMARY KEY, n INTEGER, expires BIGINT);
+        """
+        if postgres_enabled():
+            conn.execute("SELECT pg_advisory_xact_lock(854234321)")
+            for statement in schema.replace(" BLOB", " BYTEA").replace(" REAL", " DOUBLE PRECISION").split(";"):
+                if statement.strip():
+                    conn.execute(statement)
+            conn.execute("""CREATE TABLE IF NOT EXISTS passages(body TEXT NOT NULL,
+                doc TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+                thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, page INTEGER NOT NULL)""")
+            conn.execute("CREATE INDEX IF NOT EXISTS passage_thread ON passages(thread)")
+        else:
+            conn.executescript("PRAGMA journal_mode=WAL;" + schema +
+                "CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(body, doc UNINDEXED, thread UNINDEXED, page UNINDEXED);")
+
+
+def rows(sql, params=()):
+    with db() as conn:
+        return [dict(r) for r in conn.execute(sql, params)]
+
+
+def doc_list(thread):
+    with db() as conn:
+        conn.execute("""UPDATE docs SET status='failed',error='Indexing timed out. Retry this document.'
+            WHERE thread=? AND status IN ('queued','indexing') AND created<?""",(thread,time.time()-1800))
+    return rows("SELECT id,filename,status,pages,chunks,error FROM docs WHERE thread=? ORDER BY created", (thread,))
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def token(uid):
+    raw = secrets.token_urlsafe(32)
+    with db() as conn:
+        conn.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
+        conn.execute("INSERT INTO sessions(digest,user_id,expires) VALUES (?,?,?)",
+                     (digest(raw), uid, time.time() + 12 * 3600))
+    return raw
+
+
+def bearer_digest(request: Request):
+    scheme, _, raw = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or len(raw) != 43 or not raw.isascii():
+        raise HTTPException(401, "Sign in to your workspace.")
+    return digest(raw)
+
+
+def principal(request: Request):
+    session = rows("SELECT user_id FROM sessions WHERE digest=? AND expires>?",
+                   (bearer_digest(request), time.time()))
+    if not session:
+        raise HTTPException(401, "Sign in to your workspace.")
+    return session[0]["user_id"]
+
+
+def revoke_session(request: Request):
+    with db() as conn:
+        conn.execute("DELETE FROM sessions WHERE digest=?", (bearer_digest(request),))
+
+
+def thread_owner(thread):
+    owners = rows("SELECT owner FROM threads WHERE id=? AND owner IS NOT NULL", (thread,))
+    return owners[0]["owner"] if owners else None
+
+
+def check_owner(uid, thread):
+    if not uid or uid != thread_owner(thread):
+        raise HTTPException(404, "Conversation not found.")
+
+
+def own_thread(thread_id: str, request: Request):
+    uid = principal(request)
+    check_owner(uid, thread_id)
+    return uid
+
+
+def limit(key, maximum, seconds=60):
+    bucket = int(time.time()) // seconds
+    digest = hashlib.sha256(f"{key}:{seconds}:{bucket}".encode()).hexdigest()
+    with db() as conn:
+        conn.execute("DELETE FROM limits WHERE expires<=?", (int(time.time()),))
+        count = conn.execute("""INSERT INTO limits VALUES (?,1,?) ON CONFLICT(key)
+            DO UPDATE SET n=limits.n+1 RETURNING n""", (digest, (bucket+1)*seconds)).fetchone()["n"]
+    if count > maximum:
+        raise HTTPException(429, "Too many requests. Try again shortly.", headers={"Retry-After": str(seconds)})
+
+
+@contextmanager
+def thread_lease(thread):
+    claim = uuid4().hex
+    with db() as conn:
+        changed = conn.execute("UPDATE threads SET lease=?,lease_until=? WHERE id=? AND lease_until<?",
+                               (claim, time.time()+1800, thread, time.time())).rowcount
+    if not changed:
+        raise HTTPException(409, "This conversation is processing another request.")
+    try:
+        yield
+    finally:
+        with db() as conn:
+            conn.execute("UPDATE threads SET lease=NULL,lease_until=0 WHERE id=? AND lease=?", (thread, claim))
+
+
+def password_hash(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=64*1024**2)

@@ -91,7 +91,7 @@ class MatchingFastEmbedEmbeddings(BaseRagasEmbedding):
             raise EvaluatorConfigurationError(
                 "FastEmbed is required for RAGAS embeddings; install the project dependencies."
             ) from exc
-        self._model = TextEmbedding(model_name=model_name)
+        self._model = TextEmbedding(model_name=model_name, cache_dir=os.getenv("FASTEMBED_CACHE_PATH"))
 
     @staticmethod
     def _as_list(vector: Any) -> list[float]:

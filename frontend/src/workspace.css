@@ -1,0 +1,30 @@
+.side-tool, .answer-tools { color: var(--text-soft); font-size: 12px; line-height: 1.55; }
+.side-tool { padding: 8px; border-bottom: 1px solid var(--theme-line); }
+.side-tool summary, .answer-tools summary { cursor: pointer; font-weight: 600; }
+.side-tool summary:focus-visible, .answer-tools button:focus-visible { outline: 2px solid var(--theme-accent); }
+.side-tool form, .answer-tools form { display: grid; gap: 6px; margin: 8px 0; }
+.side-tool input, .side-tool select, .answer-tools input, #model {
+  background: var(--surface); color: var(--text-main); border: 1px solid var(--theme-line);
+  border-radius: 6px; font: inherit; min-width: 0; padding: 5px 7px;
+}
+.side-tool button, .answer-tools button { border: 1px solid var(--theme-line); background: var(--surface);
+  color: var(--text-soft); cursor: pointer; border-radius: 6px; padding: 4px 7px; font: inherit; }
+.side-tool button:hover, .answer-tools button:hover, .rating [aria-pressed=true] { color: var(--theme-accent); }
+.side-tool dl div, .doc-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.side-tool dd { margin: 0; font-variant-numeric: tabular-nums; }
+.doc-row { margin: 7px 0; }
+.doc-row strong, .doc-row small { display: block; overflow-wrap: anywhere; }
+.doc-row small, .rating small { color: var(--text-dim); }
+.sidebar { overflow-y: auto; }
+.sidebar .thread-list { min-height: 58px; }
+.sidebar-footer .side-tool { flex: 1; }
+.answer-tools { margin: 10px 0; }
+.answer-tools section { border-left: 2px solid var(--theme-accent); padding: 4px 10px; margin: 10px 0; }
+.answer-tools section p { margin: 5px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rating { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
+.pdf-preview { width: 100%; height: min(480px, 65vh); border: 1px solid var(--theme-line); }
+.pdf-page { display: block; max-width: 100%; max-height: 72vh; margin-top: 6px; }
+#model { max-width: 46vw; }
+.attach-button { position: relative; }
+.attach-button input { display: block; position: absolute; width: 1px; height: 1px; opacity: 0; }
+.attach-button:focus-within { outline: 2px solid var(--theme-accent); }

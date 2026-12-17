@@ -4,10 +4,12 @@ This folder evaluates a saved chatbot answer. It does not run retrieval again
 or generate a replacement answer. The evaluation uses the question, answer,
 and retrieved context snapshot captured for that answer.
 
-When a conversation has an indexed PDF, the LangGraph chat node routes each
-new turn through its existing `rag_tool` before answer generation. The resulting
-ToolMessage is the same context passed to the answer model and later saved for
-evaluation; evaluation itself never queries Qdrant.
+For a document question, LangGraph rewrites the query and retrieves passages
+before generation. The API saves the final retrieval attempt's passages with
+the answer ID. Evaluation reads that snapshot without querying Qdrant.
+
+The [retrieval benchmark](BENCHMARK.md) compares the dense search and hybrid
+reranking pipelines on the same 50 questions.
 
 ## Where to look in the code
 
