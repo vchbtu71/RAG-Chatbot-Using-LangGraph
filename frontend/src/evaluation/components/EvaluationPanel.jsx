@@ -4,6 +4,7 @@ import { getAnswerHistory, getAnswerSnapshot, getEvaluation, startEvaluation } f
 import EvaluationRunHistory from "./EvaluationRunHistory.jsx";
 import MetricCard from "./MetricCard.jsx";
 import RetrievedContextList from "./RetrievedContextList.jsx";
+import { Analytics } from "../../WorkspaceTools.jsx";
 
 const METRIC_NAMES = ["Faithfulness", "Answer Relevancy", "Context Precision", "Context Recall", "Answer Correctness"];
 const TERMINAL = new Set(["completed", "failed"]);
@@ -156,6 +157,7 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
 
             <EvaluationRunHistory runs={runs} selectedId={selectedId} onSelect={setSelectedId} />
             <RetrievedContextList contexts={snapshot?.contexts || []} />
+            <Analytics />
           </>
         )}
       </div>

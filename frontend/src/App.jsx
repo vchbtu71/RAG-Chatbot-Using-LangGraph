@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, API_URL, initializeSession, jsonBody, streamAnswer } from "./client.js";
-import { Account, Analytics, DocumentList, Sources } from "./WorkspaceTools.jsx";
+import { Account, DocumentList, Sources } from "./WorkspaceTools.jsx";
 import ReactMarkdown from "react-markdown";
 import "./workspace.css";
 import remarkGfm from "remark-gfm";
@@ -302,7 +302,6 @@ function App() {
         <div className="sidebar-nav-item active"><MessageSquare size={16} /><span>Conversations</span></div>
 
         <DocumentList docs={docs} disabled={locked} onDelete={deleteDoc} onRetry={retryDoc} onWebsite={url=>attach([],url)} />
-        <Analytics onError={setError} />
         <div className="history-heading">
           <span>Recent</span><span className="history-count">{threads.length}</span>
         </div>

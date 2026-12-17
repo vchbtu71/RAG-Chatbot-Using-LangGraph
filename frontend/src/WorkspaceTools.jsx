@@ -97,18 +97,32 @@ export function Account({ profile, onError }) {
   </details>;
 }
 
-export function Analytics({ onError }) {
+export function Analytics() {
   const [stats,setStats] = useState(null);
-  const ref = useRef(null);
-  async function refresh() {
-    try {setStats(await api("/analytics"));} catch (e) {onError(e.message);}
+  const [error,setError] = useState("");
+  const [loading,setLoading] = useState(false);
+  async function refresh(signal) {
+    setLoading(true);
+    setError("");
+    try {setStats(await api("/analytics", signal ? {signal} : undefined));}
+    catch (e) {if (e.name !== "AbortError") setError(e.message);}
+    finally {setLoading(false);}
   }
+  useEffect(() => {
+    const controller = new AbortController();
+    refresh(controller.signal);
+    return () => controller.abort();
+  }, []);
   const value = n => n == null ? "—" : Number(n.toFixed(2)).toLocaleString();
-  return <details className="side-tool" ref={ref} onToggle={() => { if(ref.current?.open) refresh(); }}>
-    <summary>Workspace analytics</summary>{stats && <dl>{Object.entries({
+  return <section className="evaluation-section evaluation-analytics" aria-label="Workspace analytics">
+    <div className="evaluation-section-heading"><h3>Workspace analytics</h3>
+      <button type="button" className="evaluation-analytics-refresh" onClick={() => refresh()} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button>
+    </div>
+    {error && <p className="evaluation-muted" role="alert">{error}</p>}
+    {loading && !stats ? <p className="evaluation-muted">Loading workspace metrics…</p> : stats && <dl className="evaluation-analytics-grid">{Object.entries({
       Answers:stats.answers, "Mean latency (ms)":stats.latency_ms,"Input tokens":stats.input_tokens,
       "Output tokens":stats.output_tokens,"Est. USD":stats.estimated_usd,"Priced answers":stats.priced_answers,
       "Passages per answer":stats.passages,"Feedback received":stats.feedback,...stats.metrics
     }).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{value(v)}</dd></div>)}</dl>}
-    <button onClick={refresh}>Refresh metrics</button></details>;
+  </section>;
 }
