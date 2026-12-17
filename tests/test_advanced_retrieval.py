@@ -1,0 +1,215 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+from langchain_core.messages import AIMessage, HumanMessage
+from qdrant_client import QdrantClient, models
+
+import document_index
+from document_index import reciprocal_rank_fusion, search
+from langgraph_rag_backend import QueryRewrite, rewrite
+from workspace import db, initialize
+
+
+class AdvancedRetrievalTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name)
+        self.data_patch=patch("workspace.DATA",self.root)
+        self.data_patch.start()
+        self.addCleanup(self.data_patch.stop)
+        self.env_patch=patch.dict(os.environ,{"DATABASE_URL":"","REDIS_URL":"","APP_ENV":"test",
+            "CONTEXTIQ_DATA":str(self.root),"RETRIEVAL_RERANKER":"local"})
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+        initialize()
+        with db() as conn:
+            conn.execute("INSERT INTO users(id) VALUES ('owner')")
+            conn.execute("INSERT INTO users(id) VALUES ('visitor')")
+            conn.execute("INSERT INTO threads(id,owner,title,created) VALUES ('thread','owner','test',0)")
+            for doc,name in (("doc1","exact.pdf"),("doc2","semantic.pdf")):
+                conn.execute("INSERT INTO docs(id,thread,filename,status,vector_version,embedding_model) "
+                             "VALUES (?,'thread',?,'ready',2,?)",(doc,name,document_index.DENSE))
+        self.qdrant=QdrantClient(":memory:")
+        self.addCleanup(self.qdrant.close)
+        self.addCleanup(document_index.ensure_collection.cache_clear)
+        document_index.ensure_collection.cache_clear()
+        vector=[1.0]+[0.0]*383
+        payload=lambda doc,body,chunk:{"user_id":"owner","thread_id":"thread","document_id":doc,
+            "chunk_id":chunk,"page":2,"page_number":2,"filename":doc+".pdf",
+            "source_filename":doc+".pdf","body":body,"vector_version":2}
+        self.qdrant.create_collection(document_index.COLLECTION,
+            vectors_config={"dense":models.VectorParams(size=384,distance=models.Distance.COSINE)},
+            sparse_vectors_config={"sparse":models.SparseVectorParams(modifier=models.Modifier.IDF)})
+        self.qdrant.upsert(document_index.COLLECTION,[
+            models.PointStruct(id=1,vector={"dense":vector,"sparse":models.SparseVector(indices=[7],values=[1.0])},
+                payload=payload("doc1","The policy code is ULTRA-UNIQUE-731.","chunk-exact")),
+            models.PointStruct(id=2,vector={"dense":vector,"sparse":models.SparseVector(indices=[8],values=[1.0])},
+                payload=payload("doc2","The policy identifies a distinctive alpha release code.","chunk-semantic")),
+            models.PointStruct(id=3,vector={"dense":vector,"sparse":models.SparseVector(indices=[7],values=[1.0])},
+                payload=payload("doc1","Foreign owner's ULTRA-UNIQUE-731.","chunk-foreign") | {"user_id":"visitor"}),
+        ],wait=True)
+
+        class Vector:
+            def tolist(_self):
+                return vector
+
+        class Sparse:
+            def query_embed(_self,text):
+                return iter([SimpleNamespace(indices=[7 if "ultra-unique-731" in text.lower() else 9],
+                                             values=[1.0])])
+
+        self.patches=[patch("document_index.vectors",return_value=self.qdrant),
+            patch("document_index.dense_model",return_value=SimpleNamespace(query_embed=lambda _:iter([Vector()]))),
+            patch("document_index.sparse_model",return_value=Sparse()),
+            patch("document_index.ranker",return_value=SimpleNamespace(rerank=lambda _q,passages:[0.2]*len(passages)))]
+        for item in self.patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def test_exact_keyword_and_semantic_baseline_are_authorized_and_cited(self):
+        exact=search("thread","ULTRA-UNIQUE-731",user_id="owner")
+        self.assertTrue(exact)
+        self.assertEqual(exact[0]["metadata"]["document_id"],"doc1")
+        self.assertEqual(exact[0]["metadata"]["chunk_id"],"chunk-exact")
+        self.assertEqual(exact[0]["metadata"]["page_number"],2)
+        self.assertEqual(exact[0]["metadata"]["retrieval_pipeline"],"hybrid_reranked")
+        baseline=search("thread","distinctive alpha policy code",user_id="owner",basic=True)
+        self.assertTrue(baseline)
+        self.assertEqual(baseline[0]["metadata"]["retrieval_pipeline"],"dense")
+        self.assertEqual(baseline[0]["metadata"]["embedding_model"],document_index.DENSE)
+
+    def test_rrf_deduplicates_a_chunk_returned_by_both_branches(self):
+        candidate={"doc":"doc1","page":2,"body":"same","chunk_id":"c","qdrant_score":0.8}
+        result=reciprocal_rank_fusion([candidate],[candidate],k=60)
+        self.assertEqual(len(result),1)
+        self.assertEqual(result[0]["dense_rank"],1)
+        self.assertEqual(result[0]["sparse_rank"],1)
+        self.assertAlmostEqual(result[0]["rrf_score"],2/61)
+
+    def test_hashed_sparse_vectors_have_unique_sorted_indices(self):
+        vector=document_index.HashedBM25Sparse._vector("Zebra apple zebra banana")
+        self.assertEqual(vector.indices,sorted(set(vector.indices)))
+        self.assertEqual(len(vector.indices),len(vector.values))
+        same_terms=document_index.HashedBM25Sparse._vector("BANANA zebra apple zebra")
+        self.assertEqual(vector.indices,same_terms.indices)
+
+    def test_empty_retrieval_and_cross_user_access(self):
+        with db() as conn:
+            conn.execute("DELETE FROM docs")
+        self.assertEqual(search("thread","question",user_id="owner"),[])
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException):
+            search("thread","ULTRA-UNIQUE-731",user_id="visitor")
+
+    def test_model_mismatch_uses_authorized_lexical_fallback_during_reindex(self):
+        with db() as conn:
+            conn.execute("UPDATE docs SET embedding_model='BAAI/bge-base-en-v1.5'")
+            conn.execute("INSERT INTO passages(body,doc,thread,page) VALUES (?,'doc1','thread',2)",
+                         ("The policy code is ULTRA-UNIQUE-731.",))
+        result=search("thread","ULTRA-UNIQUE-731",user_id="owner",rerank=False)
+        self.assertTrue(result)
+        self.assertIn("doc1",{item["metadata"]["document_id"] for item in result})
+        self.assertEqual(result[0]["metadata"]["retrieval_pipeline"],"hybrid_rrf")
+
+    def test_reranker_failure_falls_back_to_fused_ranking(self):
+        with patch("document_index.ranker",side_effect=RuntimeError("unavailable")):
+            result=search("thread","ULTRA-UNIQUE-731",user_id="owner")
+        self.assertTrue(result)
+        self.assertEqual(result[0]["metadata"]["retrieval_pipeline"],"hybrid_rrf")
+        self.assertIsNone(result[0]["metadata"]["reranker_score"])
+
+    def test_version_one_documents_remain_searchable_until_reindexed(self):
+        self.qdrant.create_collection(document_index.LEGACY_COLLECTION,
+            vectors_config=models.VectorParams(size=384,distance=models.Distance.COSINE))
+        body="Legacy source contains ULTRA-UNIQUE-731 evidence."
+        self.qdrant.upsert(document_index.LEGACY_COLLECTION,[models.PointStruct(id=11,
+            vector=[1.0]+[0.0]*383,payload={"user_id":"owner","thread_id":"thread",
+            "document_id":"doc2","chunk_id":"old-chunk","page":1,"body":body,
+            "filename":"semantic.pdf"})])
+        self.qdrant.delete(document_index.COLLECTION,models.Filter(must=[
+            models.FieldCondition(key="document_id",match=models.MatchValue(value="doc2"))]))
+        with db() as conn:
+            conn.execute("UPDATE docs SET vector_version=1 WHERE id='doc2'")
+            conn.execute("INSERT INTO passages(body,doc,thread,page) VALUES (?,'doc2','thread',1)",(body,))
+        result=search("thread","ULTRA-UNIQUE-731",user_id="owner",rerank=False)
+        self.assertIn("doc2",{item["metadata"]["document_id"] for item in result})
+        self.assertEqual(next(item for item in result if item["metadata"]["document_id"]=="doc2")
+                         ["metadata"]["chunk_id"],"old-chunk")
+        with db() as conn:
+            conn.execute("UPDATE docs SET vector_version=2 WHERE id='doc2'")
+            conn.execute("UPDATE docs SET embedding_model=? WHERE id='doc2'",(document_index.DENSE,))
+        result=search("thread","ULTRA-UNIQUE-731",user_id="owner",rerank=False)
+        self.assertNotIn("doc2",{item["metadata"]["document_id"] for item in result})
+
+    def test_original_thread_filename_legacy_payload_is_mapped_safely(self):
+        self.qdrant.create_collection(document_index.LEGACY_COLLECTION,
+            vectors_config=models.VectorParams(size=384,distance=models.Distance.COSINE))
+        with db() as conn:
+            conn.execute("UPDATE docs SET vector_version=1,embedding_model='' WHERE id='doc1'")
+        self.qdrant.upsert(document_index.LEGACY_COLLECTION,[models.PointStruct(id=21,
+            vector=[1.0]+[0.0]*383,payload={"thread_id":"thread","filename":"exact.pdf",
+            "page":3,"page_content":"Legacy page evidence for ULTRA-UNIQUE-731."})])
+        result=search("thread","ULTRA-UNIQUE-731",user_id="owner",rerank=False)
+        legacy=next(item for item in result if item["metadata"]["document_id"]=="doc1")
+        self.assertEqual(legacy["metadata"]["source_filename"],"exact.pdf")
+        self.assertEqual(legacy["metadata"]["page_number"],3)
+        self.assertEqual(legacy["metadata"]["chunk_id"],"21")
+        self.assertIn("Legacy page evidence",legacy["content"])
+
+    def test_indexing_writes_versioned_named_vectors_and_provenance(self):
+        doc_id=str(uuid4())
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) VALUES (?,'thread',?,'queued',?,0)",
+                         (doc_id,"upload.txt",b"The new indexed sparse phrase."))
+        vector=SimpleNamespace(tolist=lambda:[1.0]+[0.0]*383)
+        sparse=SimpleNamespace(indices=[22],values=[0.7])
+        with patch("document_index.dense_model",return_value=SimpleNamespace(
+                passage_embed=lambda _:iter([vector]))), patch("document_index.sparse_model",return_value=
+                SimpleNamespace(embed=lambda _:iter([sparse]))):
+            document_index.index_document(doc_id)
+        points,_=self.qdrant.scroll(document_index.COLLECTION,with_payload=True,with_vectors=True)
+        point=next(point for point in points if point.payload.get("document_id")==doc_id)
+        self.assertEqual(set(point.vector),{"dense","sparse"})
+        self.assertEqual(point.payload["vector_version"],2)
+        self.assertEqual(point.payload["embedding_model"],document_index.DENSE)
+        self.assertEqual(point.payload["source_filename"],"upload.txt")
+        self.assertTrue(point.payload["chunk_id"])
+        self.assertEqual(point.payload["page_number"],1)
+
+    def test_followup_query_uses_structured_rewrite_and_standalone_question_skips_it(self):
+        state={"messages":[HumanMessage(content="Compare Acme and Beta revenue."),
+                           AIMessage(content="Acme grew faster."),
+                           HumanMessage(content="What about its major risks?")],
+               "question":"What about its major risks?","query":"What about its major risks?","attempts":0}
+        self.assertTrue(__import__("langgraph_rag_backend").needs_context_rewrite(state["question"],
+            [{"role":"user","text":"Compare Acme and Beta revenue."}]))
+        needs_context=__import__("langgraph_rag_backend").needs_context_rewrite
+        self.assertTrue(needs_context("Revenue growth?",[{"role":"user","text":"Compare Acme and Beta."}]))
+        self.assertFalse(needs_context("What risks does Acme report?",[{"role":"user","text":"Hi."}]))
+
+        class Structured:
+            def with_structured_output(_self,schema):
+                self.assertIs(schema,QueryRewrite)
+                return SimpleNamespace(invoke=lambda *_a,**_k:{"needs_rewrite":True,
+                    "standalone_query":"Compare major business risks of Acme and Beta"})
+
+        config={"configurable":{"model":"openai/gpt-oss-120b"}}
+        with patch("langgraph_rag_backend.client",return_value=Structured()):
+            rewritten=rewrite(state,config)
+        self.assertEqual(rewritten["query"],"Compare major business risks of Acme and Beta")
+        self.assertEqual(rewritten["attempts"],1)
+        simple={"messages":[HumanMessage(content="What risks does Acme report?")],
+                "question":"What risks does Acme report?","query":"What risks does Acme report?","attempts":0}
+        with patch("langgraph_rag_backend.client",side_effect=AssertionError("should not rewrite")):
+            skipped=rewrite(simple,config)
+        self.assertEqual(skipped["query"],simple["question"])
+
+
+if __name__=="__main__":
+    unittest.main()

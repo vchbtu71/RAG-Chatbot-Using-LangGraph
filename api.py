@@ -31,7 +31,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field
 from psycopg.errors import UniqueViolation
 
-from document_index import MAX_BYTES, SUFFIXES, index_document, remove_vectors
+from document_index import DENSE, MAX_BYTES, SUFFIXES, VECTOR_VERSION, index_document, remove_vectors
 from evaluation import persistence as evaluations
 from evaluation.routes import router as evaluation_router
 from evaluation.schemas import RetrievedContext
@@ -284,6 +284,19 @@ def retry_document(thread_id: str, doc_id: str, background: BackgroundTasks, uid
             AND status='failed' AND original IS NOT NULL RETURNING id""",(time.time(),doc_id,thread_id)).fetchone()
     if not result:
         raise HTTPException(404,"Retriable document unavailable.")
+    dispatch_index(doc_id,background)
+    return {"id":doc_id,"status":"queued"}
+
+
+@private.post("/documents/{doc_id}/reindex",status_code=202)
+def reindex_document(thread_id: str, doc_id: str, background: BackgroundTasks, uid=Depends(principal)):
+    limit("upload:"+uid,12)
+    with thread_lease(thread_id), db() as conn:
+        result=conn.execute("""UPDATE docs SET status='queued',created=?,error=NULL WHERE id=? AND thread=?
+            AND status='ready' AND (vector_version<? OR embedding_model<>?) AND original IS NOT NULL RETURNING id""",
+            (time.time(),doc_id,thread_id,VECTOR_VERSION,DENSE)).fetchone()
+    if not result:
+        raise HTTPException(404,"Document requiring a retrieval migration was not found.")
     dispatch_index(doc_id,background)
     return {"id":doc_id,"status":"queued"}
 

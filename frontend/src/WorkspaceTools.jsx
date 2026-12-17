@@ -42,12 +42,13 @@ export function Sources({ sources, threadId, answerId, onError }) {
   </div>;
 }
 
-export function DocumentList({ docs, disabled, onDelete, onRetry }) {
+export function DocumentList({ docs, disabled, onDelete, onRetry, onReindex }) {
   if (!docs.length) return null;
   return <details className="side-tool" open><summary>Documents ({docs.length})</summary>
     {docs.map(d => <div className="doc-row" key={d.id}><div><strong>{d.filename}</strong>
-      <small>{d.status === "ready" ? d.pages+" pages · "+d.chunks+" passages" : d.status}{d.error && " · "+d.error}</small></div>
+      <small>{d.status === "ready" ? d.pages+" pages · "+d.chunks+" passages"+(d.needs_reindex ? " · migration required" : " · hybrid index") : d.status}{d.error && " · "+d.error}</small></div>
       {d.status === "failed" && <button disabled={disabled} onClick={() => onRetry(d.id)}>Retry</button>}
+      {d.status === "ready" && d.needs_reindex && <button disabled={disabled} onClick={() => onReindex(d.id)}>Reindex</button>}
       <button disabled={disabled || d.status === "indexing"} aria-label={"Delete "+d.filename}
         onClick={() => { if (window.confirm("Delete "+d.filename+" from this conversation?")) onDelete(d.id); }}>×</button></div>)}
   </details>;

@@ -226,6 +226,13 @@ function App() {
     } catch(e) {setError(e.message);}
   }
 
+  async function reindexDoc(id) {
+    try {
+      await api("/threads/"+threadId+"/documents/"+id+"/reindex",{method:"POST"});
+      setDocs(await api("/threads/"+threadId+"/documents"));
+    } catch(e) {setError(e.message);}
+  }
+
   async function sendMessage(text = draft) {
     const prompt = text.trim();
     if (!prompt || locked || pending) return;
@@ -300,7 +307,7 @@ function App() {
         <div className="sidebar-label">YOUR WORKSPACE</div>
         <div className="sidebar-nav-item active"><MessageSquare size={16} /><span>Conversations</span></div>
 
-        <DocumentList docs={docs} disabled={locked} onDelete={deleteDoc} onRetry={retryDoc} />
+        <DocumentList docs={docs} disabled={locked} onDelete={deleteDoc} onRetry={retryDoc} onReindex={reindexDoc} />
         <div className="history-heading">
           <span>Recent</span><span className="history-count">{threads.length}</span>
         </div>

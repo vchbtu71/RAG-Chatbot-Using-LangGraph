@@ -4,12 +4,16 @@ This folder evaluates a saved chatbot answer. It does not run retrieval again
 or generate a replacement answer. The evaluation uses the question, answer,
 and retrieved context snapshot captured for that answer.
 
-For a document question, LangGraph rewrites the query and retrieves passages
-before generation. The API saves the final retrieval attempt's passages with
-the answer ID. Evaluation reads that snapshot without querying Qdrant.
+For a document question, LangGraph passes a clear standalone query through or
+uses schema-validated structured output to resolve a contextual follow-up.
+The API saves the final retrieval attempt's exact passages and their document,
+chunk, page, source, branch-rank, score and latency metadata with the answer ID.
+Evaluation reads that snapshot without querying Qdrant.
 
-The [retrieval benchmark](BENCHMARK.md) compares the dense search and hybrid
-reranking pipelines on the same 50 questions.
+The [retrieval benchmark](BENCHMARK.md) compares dense-only, hybrid RRF and
+hybrid plus cross-encoder reranking on the same labeled questions. It also
+supports a separate BGE-base embedding experiment; that model does not replace
+the production BGE-small model without a paired result and versioned reindex.
 
 ## Where to look in the code
 

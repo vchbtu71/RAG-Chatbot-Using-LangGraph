@@ -17,7 +17,7 @@ import api
 from langgraph_rag_backend import chatbot
 from google_signin import pkce, settings as google_settings, verify_google_code
 from workspace import db, digest, workspace_pool
-from document_index import COLLECTION, remove_vectors, search
+from document_index import COLLECTION, DENSE, remove_vectors, search
 
 
 class WorkspaceApiTests(unittest.TestCase):
@@ -114,7 +114,7 @@ class WorkspaceApiTests(unittest.TestCase):
     def test_cited_graph_turn_round_trips_through_chat_and_evaluation(self):
         evidence = [{"content":"Releases open at noon.","metadata":{"source_file":"policy.pdf","page":1}}]
         with patch("langgraph_rag_backend.search",return_value=evidence), patch(
-            "langgraph_rag_backend.ask",side_effect=["documents","release timing","YES","At noon 【1】.","YES"]
+            "langgraph_rag_backend.ask",side_effect=["documents","YES","At noon 【1】.","YES"]
         ):
             result = self.client.post(self.base+"/messages",json={"message":"When do releases open?"},
                                       headers={**self.owner,"Accept":"application/x-ndjson"})
@@ -138,12 +138,13 @@ class WorkspaceApiTests(unittest.TestCase):
     def test_relevance_retry_is_bounded(self):
         with patch("langgraph_rag_backend.search",return_value=[]), patch(
             "langgraph_rag_backend.ask",side_effect=["documents","first rewrite","second rewrite"]
-        ) as judge:
+        ) as judge, patch("langgraph_rag_backend.client",side_effect=RuntimeError("test provider unavailable")):
             response = self.client.post(self.base+"/messages",json={"message":"Where is the policy?"},
                                         headers=self.owner)
         self.assertEqual(response.status_code,200,response.text)
         self.assertIn("verify an answer", response.json()["answer"])
-        self.assertEqual(judge.call_count,3)
+        # A standalone question skips LLM rewriting; empty evidence also skips LLM grading.
+        self.assertEqual(judge.call_count,1)
 
     def test_unauthenticated_invalid_expired_and_revoked_sessions(self):
         self.assertEqual(self.client.get("/api/threads").status_code,401)
@@ -225,23 +226,26 @@ class WorkspaceApiTests(unittest.TestCase):
         owner = self.client.get("/api/profile",headers=self.owner).json()["id"]
         visitor = self.client.get("/api/profile",headers=self.visitor).json()["id"]
         with db() as conn:
-            conn.execute("INSERT INTO docs(id,thread,filename,status) VALUES (?,?,?,'ready')",
-                         ("doc",self.thread,"policy.txt"))
+            conn.execute("INSERT INTO docs(id,thread,filename,status,vector_version,embedding_model) VALUES (?,?,?,'ready',2,?)",
+                         ("doc",self.thread,"policy.txt",DENSE))
         vector = [1.0] + [0.0]*383
         qdrant = QdrantClient(":memory:")
         self.addCleanup(qdrant.close)
-        qdrant.create_collection(COLLECTION,vectors_config=models.VectorParams(size=384,distance=models.Distance.COSINE))
+        qdrant.create_collection(COLLECTION,
+            vectors_config={"dense":models.VectorParams(size=384,distance=models.Distance.COSINE)},
+            sparse_vectors_config={"sparse":models.SparseVectorParams(modifier=models.Modifier.IDF)})
         metadata = {"thread_id":self.thread,"document_id":"doc","page":1,"body":"authorized"}
         qdrant.upsert(COLLECTION,[
-            models.PointStruct(id=1,vector=vector,payload={**metadata,"user_id":owner}),
-            models.PointStruct(id=2,vector=vector,payload={**metadata,"user_id":visitor,"body":"foreign"}),
-            models.PointStruct(id=3,vector=vector,payload={"thread":self.thread,"doc":"doc","body":"legacy"}),
+            models.PointStruct(id=1,vector={"dense":vector,"sparse":models.SparseVector(indices=[1],values=[1.0])},payload={**metadata,"user_id":owner}),
+            models.PointStruct(id=2,vector={"dense":vector,"sparse":models.SparseVector(indices=[1],values=[1.0])},payload={**metadata,"user_id":visitor,"body":"foreign"}),
+            models.PointStruct(id=3,vector={"dense":vector,"sparse":models.SparseVector(indices=[1],values=[1.0])},payload={"thread":self.thread,"doc":"doc","body":"legacy"}),
         ])
         from fastapi import HTTPException
+        sparse = SimpleNamespace(query_embed=lambda _:iter([SimpleNamespace(indices=[1],values=[1.0])]))
         with patch("document_index.ensure_collection",return_value=qdrant), patch("document_index.vectors",return_value=qdrant), patch(
             "document_index.dense_model",return_value=SimpleNamespace(query_embed=lambda _:iter(
                 [SimpleNamespace(tolist=lambda:vector)]))
-        ):
+        ), patch("document_index.sparse_model",return_value=sparse):
             self.assertEqual([p["content"] for p in search(self.thread,"policy",user_id=owner,basic=True)],["authorized"])
             with self.assertRaises(HTTPException):
                 search(self.thread,"policy",user_id=visitor,basic=True)
@@ -249,6 +253,28 @@ class WorkspaceApiTests(unittest.TestCase):
                 remove_vectors(visitor,self.thread,"doc")
             remove_vectors(owner,self.thread,"doc")
             self.assertEqual({point.id for point in qdrant.scroll(COLLECTION)[0]},{2,3})
+
+    def test_legacy_document_reindex_is_owner_scoped(self):
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,original,created,vector_version) "
+                         "VALUES ('legacy-doc',?,'legacy.txt','ready',?,0,1)",
+                         (self.thread,b"Legacy document text."))
+        path=self.base+"/documents/legacy-doc/reindex"
+        self.assertEqual(self.client.post(path,headers=self.visitor).status_code,404)
+        self.assertEqual(self.client.post(path,headers=self.owner).status_code,202)
+        doc=self.client.get(self.base+"/documents",headers=self.owner).json()[0]
+        self.assertEqual(doc["status"],"queued")
+
+    def test_embedding_model_mismatch_can_be_reindexed(self):
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,original,created,vector_version,embedding_model) "
+                         "VALUES ('model-doc',?,'model.txt','ready',?,0,2,'BAAI/bge-base-en-v1.5')",
+                         (self.thread,b"Model migration text."))
+        response=self.client.post(self.base+"/documents/model-doc/reindex",headers=self.owner)
+        self.assertEqual(response.status_code,202)
+        doc=next(item for item in self.client.get(self.base+"/documents",headers=self.owner).json()
+                 if item["id"]=="model-doc")
+        self.assertEqual(doc["status"],"queued")
 
     def test_google_token_verifier_checks_signature_audience_and_expiry(self):
         from cryptography import x509

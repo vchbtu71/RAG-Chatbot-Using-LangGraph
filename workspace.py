@@ -88,7 +88,8 @@ def initialize():
             CREATE INDEX IF NOT EXISTS owned_threads ON threads(owner,created);
             CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY, thread TEXT REFERENCES threads(id) ON DELETE CASCADE,
                 filename TEXT, status TEXT, pages INTEGER DEFAULT 0, chunks INTEGER DEFAULT 0, error TEXT,
-                original BLOB, created REAL);
+                original BLOB, created REAL, vector_version INTEGER NOT NULL DEFAULT 1,
+                embedding_model TEXT NOT NULL DEFAULT '');
             CREATE INDEX IF NOT EXISTS thread_docs ON docs(thread);
             CREATE TABLE IF NOT EXISTS usage(answer TEXT PRIMARY KEY, thread TEXT REFERENCES threads(id) ON DELETE CASCADE,
                 model TEXT, latency REAL, inputs INTEGER, outputs INTEGER, cost REAL, retrieved INTEGER,
@@ -104,9 +105,18 @@ def initialize():
                 doc TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
                 thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE, page INTEGER NOT NULL)""")
             conn.execute("CREATE INDEX IF NOT EXISTS passage_thread ON passages(thread)")
+            conn.execute("ALTER TABLE docs ADD COLUMN IF NOT EXISTS vector_version INTEGER NOT NULL DEFAULT 1")
+            conn.execute("ALTER TABLE docs ADD COLUMN IF NOT EXISTS embedding_model TEXT NOT NULL DEFAULT ''")
+            conn.execute("UPDATE docs SET embedding_model=? WHERE vector_version>=2 AND embedding_model=''",(os.getenv("RETRIEVAL_DENSE_MODEL","BAAI/bge-small-en-v1.5").strip(),))
         else:
             conn.executescript("PRAGMA journal_mode=WAL;" + schema +
                 "CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(body, doc UNINDEXED, thread UNINDEXED, page UNINDEXED);")
+            columns={row["name"] for row in conn.execute("PRAGMA table_info(docs)")}
+            if "vector_version" not in columns:
+                conn.execute("ALTER TABLE docs ADD COLUMN vector_version INTEGER NOT NULL DEFAULT 1")
+            if "embedding_model" not in columns:
+                conn.execute("ALTER TABLE docs ADD COLUMN embedding_model TEXT NOT NULL DEFAULT ''")
+            conn.execute("UPDATE docs SET embedding_model=? WHERE vector_version>=2 AND embedding_model=''",(os.getenv("RETRIEVAL_DENSE_MODEL","BAAI/bge-small-en-v1.5").strip(),))
 
 
 def rows(sql, params=()):
@@ -118,7 +128,11 @@ def doc_list(thread):
     with db() as conn:
         conn.execute("""UPDATE docs SET status='failed',error='Indexing timed out. Retry this document.'
             WHERE thread=? AND status IN ('queued','indexing') AND created<?""",(thread,time.time()-1800))
-    return rows("SELECT id,filename,status,pages,chunks,error FROM docs WHERE thread=? ORDER BY created", (thread,))
+    model=os.getenv("RETRIEVAL_DENSE_MODEL","BAAI/bge-small-en-v1.5").strip()
+    documents=rows("SELECT id,filename,status,pages,chunks,error,vector_version,embedding_model FROM docs WHERE thread=? ORDER BY created", (thread,))
+    for document in documents:
+        document["needs_reindex"]=(document["vector_version"]<2 or document["embedding_model"]!=model)
+    return documents
 
 
 def digest(value):

@@ -50,11 +50,15 @@ class PostgresPhaseOneTests(unittest.TestCase):
             query_embed=lambda _: iter([vector]),
         )
         ranker = SimpleNamespace(rerank=lambda _, passages: [1] * len(passages))
+        sparse_vector = SimpleNamespace(indices=SimpleNamespace(tolist=lambda:[1]),
+                                        values=SimpleNamespace(tolist=lambda:[1.0]))
+        sparse_encoder = SimpleNamespace(embed=lambda _:iter([sparse_vector]))
         with patch.dict(os.environ, {"APP_ENV":"test", "ALLOW_GUEST_SESSIONS":"true",
                                      "DATABASE_URL":url,"EVALUATION_DB_PATH":str(root/"evaluation.sqlite"),
                                      "QDRANT_URL":"","REDIS_URL":""}), closing(QdrantClient(":memory:")) as qdrant, \
              patch("document_index.vectors", return_value=qdrant), \
              patch("document_index.dense_model", return_value=encoder), \
+             patch("document_index.sparse_model", return_value=sparse_encoder), \
              patch("document_index.ranker", return_value=ranker), TestClient(api.app) as client:
             def guest():
                 response = client.post("/api/session")
@@ -69,7 +73,7 @@ class PostgresPhaseOneTests(unittest.TestCase):
             self.assertEqual(client.post(path+"/documents", headers=owner, files=body).status_code, 202)
             document = client.get(path+"/documents", headers=owner).json()[0]
             self.assertEqual(document["status"], "ready")
-            with patch("langgraph_rag_backend.ask", side_effect=["documents","time","YES","At noon [1].","YES"]):
+            with patch("langgraph_rag_backend.ask", side_effect=["documents","YES","At noon [1].","YES"]):
                 response = client.post(path+"/messages", headers=owner, json={"message":"When?"})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()["sources"][0]["metadata"]["document_id"], document["id"])

@@ -4,12 +4,14 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import re
 import subprocess
 import shutil
 import time
 import zipfile
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from uuid import UUID, uuid5
@@ -21,8 +23,11 @@ from qdrant_client import QdrantClient, models
 from workspace import DATA, check_owner, db, postgres_enabled, rows, thread_owner
 
 LOG = logging.getLogger(__name__)
-DENSE = "BAAI/bge-small-en-v1.5"
-COLLECTION = os.getenv("CONTEXTIQ_COLLECTION", "contextiq_bge_v1")
+DENSE = os.getenv("RETRIEVAL_DENSE_MODEL", "BAAI/bge-small-en-v1.5").strip()
+EMBEDDING_DIMENSIONS = {"BAAI/bge-small-en-v1.5":384,"BAAI/bge-base-en-v1.5":768}
+COLLECTION = os.getenv("CONTEXTIQ_COLLECTION", "contextiq_hybrid_v2")
+LEGACY_COLLECTION = os.getenv("CONTEXTIQ_LEGACY_COLLECTION", "rag-chatbot-documents")
+VECTOR_VERSION = 2
 SUFFIXES = {".pdf", ".docx", ".csv", ".xlsx", ".png", ".jpeg", ".jpg", ".webp", ".txt", ".md", ".html", ".htm"}
 MAX_BYTES = 25 * 1024**2
 
@@ -104,14 +109,78 @@ def vectors():
 @lru_cache(maxsize=1)
 def dense_model():
     from fastembed import TextEmbedding
-    return TextEmbedding(model_name=DENSE, threads=2, cache_dir=os.getenv("FASTEMBED_CACHE_PATH", str(DATA/"models")))
+    cache_dir=os.getenv("FASTEMBED_CACHE_PATH",str(DATA/"models"))
+    path=cached_model_path(DENSE,TextEmbedding.list_supported_models(),cache_dir)
+    options={"specific_model_path":str(path),"local_files_only":True} if path else {}
+    return TextEmbedding(model_name=DENSE,threads=2,cache_dir=cache_dir,**options)
+
+
+@lru_cache(maxsize=1)
+def sparse_model():
+    model_name=os.getenv("RETRIEVAL_SPARSE_MODEL", "hashed-bm25-compatible").strip()
+    if model_name.casefold() in {"hashed-bm25-compatible","hashed_bm25_compatible"}:
+        return HashedBM25Sparse()
+    from fastembed import SparseTextEmbedding
+    try:
+        return SparseTextEmbedding(model_name=model_name,
+                                   cache_dir=os.getenv("FASTEMBED_CACHE_PATH", str(DATA/"models")))
+    except Exception as exc:
+        LOG.warning("Sparse embedding model unavailable (%s); using deterministic BM25-compatible tokens",
+                    type(exc).__name__)
+        return HashedBM25Sparse()
+
+
+class HashedBM25Sparse:
+    """Small offline sparse encoder; Qdrant applies collection-level IDF at query time."""
+    @staticmethod
+    def _vector(text):
+        tokens=re.findall(r"\w+",text.casefold())
+        counts=Counter(tokens)
+        weights=Counter()
+        length_norm=0.25+0.75*math.sqrt(max(1,len(tokens))/100)
+        for token,count in sorted(counts.items()):
+            index=int.from_bytes(hashlib.blake2s(token.encode(),digest_size=4).digest(),"big") & 0x7fffffff
+            weights[index]+=(1+math.log(count))/length_norm
+        indices=sorted(weights)
+        values=[weights[index] for index in indices]
+        from types import SimpleNamespace
+        return SimpleNamespace(indices=indices,values=values)
+
+    def embed(self,texts):
+        return (self._vector(text) for text in texts)
+
+    def query_embed(self,text):
+        return iter([self._vector(text)])
+
+
+def values_list(value):
+    return value.tolist() if hasattr(value,"tolist") else list(value)
 
 
 @lru_cache(maxsize=1)
 def ranker():
     from fastembed.rerank.cross_encoder import TextCrossEncoder
-    return TextCrossEncoder(model_name="BAAI/bge-reranker-base", threads=2,
-                            cache_dir=os.getenv("FASTEMBED_CACHE_PATH", str(DATA/"models")))
+    name = os.getenv("RETRIEVAL_RERANKER_MODEL", "Xenova/ms-marco-MiniLM-L-6-v2")
+    try:
+        cache_dir=os.getenv("FASTEMBED_CACHE_PATH",str(DATA/"models"))
+        path=cached_model_path(name,TextCrossEncoder.list_supported_models(),cache_dir)
+        options={"specific_model_path":str(path),"local_files_only":True} if path else {}
+        return TextCrossEncoder(model_name=name,threads=2,cache_dir=cache_dir,**options)
+    except Exception as exc:
+        LOG.warning("Cross-encoder model unavailable (%s)",type(exc).__name__)
+        return None
+
+
+def cached_model_path(model_name,model_registry,cache_dir):
+    entry=next((model for model in model_registry if model["model"].casefold()==model_name.casefold()),None)
+    repo=(entry or {}).get("sources",{}).get("hf")
+    if not repo:
+        return None
+    snapshots=Path(cache_dir)/("models--"+repo.replace("/","--"))/"snapshots"
+    if not snapshots.is_dir():
+        return None
+    model_file=(entry or {}).get("model_file","")
+    return next((folder for folder in snapshots.iterdir() if (folder/model_file).is_file()),None)
 
 
 @lru_cache(maxsize=1)
@@ -132,15 +201,29 @@ def doc_filter(user_id, thread, ids):
 
 @lru_cache(maxsize=1)
 def ensure_collection():
+    if DENSE not in EMBEDDING_DIMENSIONS:
+        raise RuntimeError(f"Unsupported RETRIEVAL_DENSE_MODEL {DENSE!r}; add a tested dimension and a new collection version.")
     client = vectors()
     if not client.collection_exists(COLLECTION):
         try:
-            client.create_collection(COLLECTION, vectors_config=models.VectorParams(size=384, distance=models.Distance.COSINE))
+            client.create_collection(COLLECTION,
+                vectors_config={"dense":models.VectorParams(
+                    size=EMBEDDING_DIMENSIONS.get(DENSE,0),distance=models.Distance.COSINE)},
+                sparse_vectors_config={"sparse":models.SparseVectorParams(modifier=models.Modifier.IDF)})
         except Exception:
             if not client.collection_exists(COLLECTION):
                 raise
+    info = client.get_collection(COLLECTION)
+    if not isinstance(info.config.params.vectors, dict) or "dense" not in info.config.params.vectors:
+        raise RuntimeError(f"Qdrant collection {COLLECTION!r} is a legacy dense-only collection; configure a new versioned CONTEXTIQ_COLLECTION.")
+    if not info.config.params.sparse_vectors or "sparse" not in info.config.params.sparse_vectors:
+        raise RuntimeError(f"Qdrant collection {COLLECTION!r} has no named sparse vector; create a versioned hybrid collection.")
+    actual_size=info.config.params.vectors["dense"].size
+    if actual_size!=EMBEDDING_DIMENSIONS[DENSE]:
+        raise RuntimeError(f"Qdrant collection {COLLECTION!r} has {actual_size}-dimensional vectors but {DENSE!r} needs "
+                           f"{EMBEDDING_DIMENSIONS[DENSE]}; set a new versioned CONTEXTIQ_COLLECTION and reindex.")
     if os.getenv("QDRANT_URL","").strip():
-        indexed_fields = client.get_collection(COLLECTION).payload_schema or {}
+        indexed_fields = info.payload_schema or {}
         for field in ("user_id","thread_id","document_id"):
             if field not in indexed_fields:
                 client.create_payload_index(COLLECTION, field, models.PayloadSchemaType.KEYWORD, wait=True)
@@ -150,9 +233,9 @@ def ensure_collection():
 def remove_vectors(user_id, thread, doc_id):
     check_owner(user_id, thread)
     client = vectors()
-    if client.collection_exists(COLLECTION):
-        ensure_collection()
-        client.delete(COLLECTION, doc_filter(user_id, thread, [doc_id]), wait=True)
+    for collection in (COLLECTION, LEGACY_COLLECTION):
+        if client.collection_exists(collection):
+            client.delete(collection, doc_filter(user_id, thread, [doc_id]), wait=True)
 
 
 def index_document(doc_id):
@@ -179,17 +262,24 @@ def index_document(doc_id):
         for start in range(0, len(chunks), 64):
             batch = chunks[start:start+64]
             embeddings = dense_model().passage_embed([chunk.page_content for chunk in batch])
+            sparse_embeddings = sparse_model().embed([chunk.page_content for chunk in batch])
             points = [
-                models.PointStruct(id=str(uuid5(UUID(doc_id), str(start+i))), vector=vec.tolist(),
-                                   payload={"user_id":user_id, "thread_id":thread, "document_id":doc_id,
-                                            "page":chunk.metadata["page"],
-                                            "body":chunk.page_content, "filename":filename})
-                for i, (chunk, vec) in enumerate(zip(batch, embeddings, strict=True))]
+                models.PointStruct(id=str(uuid5(UUID(doc_id), str(start+i))),
+                    vector={"dense":values_list(vec),"sparse":models.SparseVector(
+                        indices=values_list(sparse.indices),values=values_list(sparse.values))},
+                    payload={"user_id":user_id,"thread_id":thread,"document_id":doc_id,
+                             "chunk_id":str(uuid5(UUID(doc_id),str(start+i))),
+                             "page":chunk.metadata["page"],"page_number":chunk.metadata["page"],
+                             "body":chunk.page_content,"filename":filename,"source_filename":filename,
+                             "vector_version":VECTOR_VERSION,"embedding_model":DENSE})
+                for i,(chunk,vec,sparse) in enumerate(zip(batch,embeddings,sparse_embeddings,strict=True))]
             client.upsert(COLLECTION, points, wait=True)
         with db() as conn:
-            updated = conn.execute("""UPDATE docs SET status='ready',pages=?,chunks=?
-                WHERE id=? AND status='indexing' AND created=?""", (total,len(chunks),doc_id,started)).rowcount
+            updated = conn.execute("""UPDATE docs SET status='ready',pages=?,chunks=?,vector_version=?,embedding_model=?
+                WHERE id=? AND status='indexing' AND created=?""",
+                (total,len(chunks),VECTOR_VERSION,DENSE,doc_id,started)).rowcount
             if updated:
+                conn.execute("DELETE FROM passages WHERE doc=?",(doc_id,))
                 conn.executemany("INSERT INTO passages(body,doc,thread,page) VALUES (?,?,?,?)",
                                  [(c.page_content, doc_id, thread, c.metadata["page"]) for c in chunks])
     except Exception as exc:
@@ -199,13 +289,20 @@ def index_document(doc_id):
                          (str(exc)[:240] if isinstance(exc, ValueError) else "Indexing failed. Check the worker, model cache and vector database.",doc_id,started))
 
 
-def search(thread, question, expanded="", *, user_id, basic=False, activity=lambda _:None):
+def search(thread, question, expanded="", *, user_id, basic=False, rerank=None, activity=lambda _:None):
+    retrieval_started=time.perf_counter()
     check_owner(user_id, thread)
-    docs = rows("SELECT id,filename FROM docs WHERE thread=? AND status='ready' ORDER BY id", (thread,))
+    docs = rows("SELECT id,filename,vector_version,embedding_model FROM docs WHERE thread=? AND status='ready' ORDER BY id", (thread,))
     names = {d["id"]:d["filename"] for d in docs}
     if not names:
         return []
-    cache_key = "contextiq:search:v2:" + hashlib.sha256(json.dumps([user_id,thread,list(names),question,expanded,basic]).encode()).hexdigest()
+    hybrid_names={d["id"]:d["filename"] for d in docs
+                  if d["vector_version"]>=VECTOR_VERSION and d["embedding_model"]==DENSE}
+    legacy_names={d["id"]:d["filename"] for d in docs
+                  if d["vector_version"]<VECTOR_VERSION or d["embedding_model"]!=DENSE}
+    config = retrieval_config()
+    cache_key = "contextiq:search:v3:" + hashlib.sha256(json.dumps([user_id,thread,
+        [(d["id"],d["vector_version"],d["embedding_model"]) for d in docs],question,expanded,basic,rerank,config]).encode()).hexdigest()
     if os.getenv("REDIS_URL"):
         try:
             hit = cache().get(cache_key)
@@ -214,48 +311,213 @@ def search(thread, question, expanded="", *, user_id, basic=False, activity=lamb
                 return json.loads(hit)
         except Exception:
             LOG.warning("Retrieval cache unavailable")
-    filters = doc_filter(user_id, thread, list(names))
     query = expanded or question
     activity("Searching documents")
-    vector = next(iter(dense_model().query_embed(query))).tolist()
-    dense = ensure_collection().query_points(COLLECTION, query=vector, query_filter=filters,
-                                   limit=5 if basic else 24, with_payload=True).points
-    lists = [[p.payload | {"doc":p.payload["document_id"]} for p in dense if p.payload
-              and p.payload.get("user_id")==user_id and p.payload.get("thread_id")==thread
-              and p.payload.get("document_id") in names]]
-    if not basic:
-        terms = list(dict.fromkeys(re.findall(r"\w+", (question+" "+query).lower())))[:48]
-        if terms:
-            if postgres_enabled():
-                lists.append(rows("""WITH query AS (SELECT to_tsquery('simple', ?) AS terms)
-                    SELECT p.body,p.doc,p.page,d.filename FROM passages p JOIN docs d ON d.id=p.doc
-                    JOIN threads t ON t.id=d.thread CROSS JOIN query
-                    WHERE t.owner=? AND d.thread=? AND p.thread=d.thread AND d.status='ready'
-                    AND to_tsvector('simple',p.body) @@ query.terms
-                    ORDER BY ts_rank_cd(to_tsvector('simple',p.body),query.terms) DESC LIMIT 24""",
-                    (" | ".join("'" + term.replace("_","") + "'" for term in terms if term.strip("_")),user_id,thread)))
-            else:
-                lists.append(rows("""SELECT p.body,p.doc,p.page,d.filename FROM passages p JOIN docs d ON d.id=p.doc
-                    JOIN threads t ON t.id=d.thread WHERE passages MATCH ? AND p.thread=d.thread AND p.thread=?
-                    AND t.owner=? AND d.status='ready' ORDER BY bm25(passages) LIMIT 24""",
-                    (" OR ".join('"'+term+'"' for term in terms), thread,user_id)))
-    candidates, scores = {}, {}
-    for result in lists:
-        for i, item in enumerate(result, 1):
-            key = (item["doc"], int(item["page"]), item["body"])
-            candidates[key] = item
-            scores[key] = scores.get(key, 0) + 1/(60+i)
-    order = sorted(candidates, key=scores.get, reverse=True)[:24]
-    if order and not basic:
+    dense_started=time.perf_counter()
+    client = ensure_collection()
+    dense_query = next(iter(dense_model().query_embed(query))).tolist() if hybrid_names else None
+    dense_results=[]
+    if hybrid_names:
+        dense_points = client.query_points(COLLECTION,query=dense_query,using="dense",
+            query_filter=doc_filter(user_id,thread,list(hybrid_names)),
+            limit=config["final_k"] if basic else config["dense_k"],with_payload=True).points
+        dense_results = [point_item(p,user_id,thread,hybrid_names) for p in dense_points]
+        dense_results = [p for p in dense_results if p]
+    legacy_dense_results=[]
+    version_one_names={d["id"]:d["filename"] for d in docs if d["vector_version"]<VECTOR_VERSION}
+    if version_one_names and DENSE=="BAAI/bge-small-en-v1.5" and client.collection_exists(LEGACY_COLLECTION):
+        legacy_dense_results=legacy_dense(query,thread,user_id,version_one_names,
+                                          config["final_k"] if basic else config["dense_k"])
+    dense_ms=1000*(time.perf_counter()-dense_started)
+    sparse_ms=0.0
+    if basic:
+        fused = sorted(dense_results+legacy_dense_results,key=lambda item:item["qdrant_score"],reverse=True)
+        for rank,item in enumerate(fused,1):
+            item["rrf_score"] = 1/(config["rrf_k"]+rank)
+            item["dense_rank"] = rank
+            item["dense_score"] = item["qdrant_score"]
+    else:
+        sparse_started=time.perf_counter()
+        sparse_results=[]
+        if hybrid_names:
+            sparse_query=query if query.casefold()==question.casefold() else question+" "+query
+            sparse_vector = next(iter(sparse_model().query_embed(sparse_query)))
+            sparse_points = client.query_points(COLLECTION,
+                query=models.SparseVector(indices=values_list(sparse_vector.indices),values=values_list(sparse_vector.values)),
+                using="sparse",query_filter=doc_filter(user_id,thread,list(hybrid_names)),
+                limit=config["sparse_k"],with_payload=True).points
+            sparse_results = [point_item(p,user_id,thread,hybrid_names) for p in sparse_points]
+            sparse_results = [p for p in sparse_results if p]
+        sparse_ms=1000*(time.perf_counter()-sparse_started)
+        # During collection migration, the old collection remains searchable until all retained
+        # documents are reindexed. Its dense and authorized lexical legs retain the old behavior.
+        fused = reciprocal_rank_fusion(dense_results,sparse_results,config["rrf_k"],
+            extra_branches=[legacy_dense_results,
+                            lexical_legacy(query,thread,user_id,legacy_names,config["sparse_k"])])
+    fused = fused[:config["candidates"] if not basic else config["final_k"]]
+    rerank_scores = {}
+    rerank_ms=0.0
+    reranking_enabled=not basic and rerank is not False and (rerank is True or config["reranker"] != "none")
+    if fused and reranking_enabled:
         activity("Reranking passages")
-        relevance = dict(zip(order, ranker().rerank(question, [k[2] for k in order]), strict=True))
-        order.sort(key=relevance.get, reverse=True)
-    result = [{"content":body, "metadata":{"document_id":doc, "source_file":names[doc],
-               "page":page, "score":float(relevance[(doc,page,body)]) if not basic else scores[(doc,page,body)]}}
-              for doc,page,body in order[:5]]
+        rerank_started=time.perf_counter()
+        try:
+            cross_encoder=ranker()
+            if cross_encoder is None:
+                raise RuntimeError("Cross-encoder unavailable")
+            scores=[float(score) for score in cross_encoder.rerank(query,[item["body"] for item in fused])]
+            if not all(math.isfinite(score) for score in scores):
+                raise ValueError("Cross-encoder returned a non-finite relevance score")
+            rerank_scores = dict(zip([item["chunk_id"] for item in fused],
+                scores,strict=True))
+            fused.sort(key=lambda item:rerank_scores[item["chunk_id"]],reverse=True)
+            threshold = config["relevance_threshold"]
+            if threshold is not None:
+                fused = [item for item in fused if rerank_scores[item["chunk_id"]] >= threshold]
+        except Exception as exc:
+            LOG.warning("Cross-encoder reranking failed (%s); returning RRF order",type(exc).__name__)
+            rerank_scores = {}
+        finally:
+            rerank_ms=1000*(time.perf_counter()-rerank_started)
+    total_ms=1000*(time.perf_counter()-retrieval_started)
+    result = [{"content":item["body"],"metadata":{
+        "document_id":item["doc"],"chunk_id":item["chunk_id"],"source_file":item["filename"],
+        "source_filename":item["filename"],"page":item["page"],"page_number":item["page"],
+        "retrieval_rank":rank,"score":float(rerank_scores[item["chunk_id"]] if item["chunk_id"] in rerank_scores else item["rrf_score"]),
+        "rrf_score":item["rrf_score"],"dense_rank":item.get("dense_rank"),
+        "dense_score":item.get("dense_score"),"sparse_rank":item.get("sparse_rank"),
+        "sparse_score":item.get("sparse_score"),"reranker_score":rerank_scores.get(item["chunk_id"]),
+        "retrieval_pipeline":"dense" if basic else ("hybrid_reranked" if rerank_scores else "hybrid_rrf"),
+        "dense_latency_ms":round(dense_ms,3),"sparse_latency_ms":round(sparse_ms,3),
+        "rerank_latency_ms":round(rerank_ms,3),"retrieval_latency_ms":round(total_ms,3),
+        "embedding_model":DENSE,"embedding_dimension":EMBEDDING_DIMENSIONS[DENSE],
+        "chunk_size":1000,"chunk_overlap":160,"candidate_k":config["candidates"],
+        "final_k":config["final_k"],
+    }} for rank,item in enumerate(fused[:config["final_k"]],1)]
     if os.getenv("REDIS_URL"):
         try:
             cache().setex(cache_key, 300, json.dumps(result))
         except Exception:
             LOG.warning("Could not cache retrieval")
     return result
+
+
+def retrieval_config():
+    def integer(name, default, low, high):
+        try:
+            value = int(os.getenv(name,default))
+        except (TypeError,ValueError):
+            return int(default)
+        return min(high,max(low,value))
+    threshold = os.getenv("RETRIEVAL_RELEVANCE_THRESHOLD","").strip()
+    try:
+        threshold = float(threshold) if threshold else None
+    except ValueError:
+        threshold = None
+    if threshold is not None and not math.isfinite(threshold):
+        threshold=None
+    reranker = os.getenv("RETRIEVAL_RERANKER","local").strip().lower()
+    if reranker not in {"local","none"}:
+        reranker = "none"
+    return {"candidates":integer("RETRIEVAL_CANDIDATE_K",20,1,100),
+            "final_k":integer("RETRIEVAL_FINAL_K",5,1,20),
+            "dense_k":integer("RETRIEVAL_DENSE_TOP_K",20,1,100),
+            "sparse_k":integer("RETRIEVAL_SPARSE_TOP_K",20,1,100),
+            "rrf_k":integer("RETRIEVAL_RRF_K",60,1,1000),
+            "reranker":reranker,"reranker_model":os.getenv("RETRIEVAL_RERANKER_MODEL","Xenova/ms-marco-MiniLM-L-6-v2"),
+            "relevance_threshold":threshold}
+
+
+def point_item(point,user_id,thread,names):
+    payload=point.payload or {}
+    if payload.get("user_id")!=user_id or payload.get("thread_id")!=thread or payload.get("document_id") not in names:
+        return None
+    body=payload.get("body")
+    if not isinstance(body,str) or not body:
+        return None
+    doc=payload["document_id"]
+    return {"doc":doc,"page":int(payload.get("page_number",payload.get("page",1))),
+            "body":body,"filename":payload.get("source_filename",payload.get("filename",names[doc])),
+            "chunk_id":payload.get("chunk_id",str(point.id)),"qdrant_score":float(point.score)}
+
+
+def reciprocal_rank_fusion(dense,sparse,k=60,*,extra_branches=()):
+    merged={}
+    branches=(("dense",dense),("sparse",sparse),*(("migration",items) for items in extra_branches))
+    for source,items in branches:
+        for rank,item in enumerate(items,1):
+            key=(item["doc"],item["page"],item["body"])
+            entry=merged.setdefault(key,item.copy() | {"rrf_score":0.0})
+            entry[source+"_rank"]=rank
+            entry[source+"_score"]=item.get("qdrant_score")
+            entry["rrf_score"] += 1/(k+rank)
+    return sorted(merged.values(),key=lambda item:item["rrf_score"],reverse=True)
+
+
+def legacy_dense(query,thread,user_id,names,limit):
+    owners_by_filename={}
+    for doc_id,filename in names.items():
+        owners_by_filename.setdefault(filename,[]).append(doc_id)
+    unique_names=[filename for filename,doc_ids in owners_by_filename.items() if len(doc_ids)==1]
+    if not unique_names:
+        return []
+    filters=models.Filter(must=[
+        models.FieldCondition(key="thread_id",match=models.MatchValue(value=thread)),
+        models.FieldCondition(key="filename",match=models.MatchAny(any=unique_names)),
+    ])
+    vector=next(iter(dense_model().query_embed(query))).tolist()
+    points=vectors().query_points(LEGACY_COLLECTION,query=vector,query_filter=filters,limit=limit,
+                                  with_payload=True).points
+    return [item for item in (legacy_point_item(p,user_id,thread,names,owners_by_filename) for p in points) if item]
+
+
+def legacy_point_item(point,user_id,thread,names,owners_by_filename=None):
+    payload=point.payload or {}
+    if payload.get("thread_id")!=thread:
+        return None
+    if payload.get("user_id") not in (None,user_id):
+        return None
+    doc_id=payload.get("document_id")
+    filename=payload.get("source_filename",payload.get("filename"))
+    if doc_id is not None and doc_id not in names:
+        return None
+    if doc_id is None:
+        candidates=(owners_by_filename or {}).get(filename,[])
+        if len(candidates)!=1:
+            return None
+        doc_id=candidates[0]
+    if names.get(doc_id)!=filename:
+        return None
+    body=payload.get("body",payload.get("page_content"))
+    if not isinstance(body,str) or not body:
+        return None
+    return {"doc":doc_id,"page":int(payload.get("page_number",payload.get("page",1))),
+            "body":body,"filename":filename,"chunk_id":payload.get("chunk_id",str(point.id)),
+            "qdrant_score":float(point.score)}
+
+
+def lexical_legacy(query,thread,user_id,names,limit):
+    if not names:
+        return []
+    terms=list(dict.fromkeys(re.findall(r"\w+",query.lower())))[:48]
+    if not terms:
+        return []
+    if postgres_enabled():
+        query_terms=" | ".join("'"+term.replace("_","")+"'" for term in terms if term.strip("_"))
+        found=rows("""WITH query AS (SELECT to_tsquery('simple', ?) AS terms)
+            SELECT p.body,p.doc,p.page,d.filename FROM passages p JOIN docs d ON d.id=p.doc
+            JOIN threads t ON t.id=d.thread CROSS JOIN query WHERE t.owner=? AND d.thread=?
+            AND p.thread=d.thread AND d.status='ready' AND d.id = ANY(?)
+            AND to_tsvector('simple',p.body) @@ query.terms
+            ORDER BY ts_rank_cd(to_tsvector('simple',p.body),query.terms) DESC LIMIT ?""",
+            (query_terms,user_id,thread,list(names),limit))
+    else:
+        placeholders=",".join("?" for _ in names)
+        found=rows(f"""SELECT p.body,p.doc,p.page,d.filename FROM passages p JOIN docs d ON d.id=p.doc
+            JOIN threads t ON t.id=d.thread WHERE passages MATCH ? AND p.thread=d.thread AND p.thread=?
+            AND t.owner=? AND d.status='ready' AND d.id IN ({placeholders})
+            ORDER BY bm25(passages) LIMIT ?""",
+            (" OR ".join('"'+term+'"' for term in terms),thread,user_id,*names,limit))
+    return [{"doc":r["doc"],"page":int(r["page"]),"body":r["body"],"filename":r["filename"],
+             "chunk_id":hashlib.sha256((r["doc"]+":"+str(r["page"])+":"+r["body"]).encode()).hexdigest(),
+             "qdrant_score":1/(60+rank)} for rank,r in enumerate(found,1) if r["doc"] in names]
