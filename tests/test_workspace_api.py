@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 import api
 from langgraph_rag_backend import chatbot
 from google_signin import pkce, settings as google_settings, verify_google_code
-from workspace import db, digest
+from workspace import db, digest, workspace_pool
 from document_index import COLLECTION, remove_vectors, search
 
 
@@ -65,6 +65,29 @@ class WorkspaceApiTests(unittest.TestCase):
                 "client-id.apps.googleusercontent.com", "secret-value",
                 "http://localhost:8000/api/auth/google/callback", "http://localhost:5173",
             ))
+
+    def test_postgres_pool_checks_connections_and_retires_idle_entries(self):
+        captured = {}
+        workspace_pool.cache_clear()
+        self.addCleanup(workspace_pool.cache_clear)
+
+        class FakePool:
+            @staticmethod
+            def check_connection(conn):
+                return None
+
+            def __init__(self, *args, **kwargs):
+                captured.update(kwargs)
+
+        with patch("psycopg_pool.ConnectionPool", FakePool):
+            workspace_pool.cache_clear()
+            workspace_pool("postgresql://example.invalid/workspace")
+
+        self.assertIs(captured["check"], FakePool.check_connection)
+        options = captured
+        self.assertEqual(options["min_size"], 0)
+        self.assertEqual(options["max_idle"], 60)
+        self.assertEqual(options["max_lifetime"], 1800)
 
     def test_upload_preview_and_cross_workspace_access(self):
         with pymupdf.open() as pdf:

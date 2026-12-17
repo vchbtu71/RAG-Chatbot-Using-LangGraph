@@ -23,7 +23,19 @@ def workspace_pool(url):
     from psycopg.rows import dict_row
     from psycopg_pool import ConnectionPool
 
-    return ConnectionPool(url, min_size=1, max_size=8, kwargs={"row_factory": dict_row}, open=True)
+    # Serverless Postgres providers may close idle SSL connections while the
+    # Render instance is asleep. Validate pooled connections when checked out
+    # and retire idle connections before providers commonly expire them.
+    return ConnectionPool(
+        url,
+        min_size=0,
+        max_size=8,
+        kwargs={"row_factory": dict_row},
+        check=ConnectionPool.check_connection,
+        max_idle=60,
+        max_lifetime=1800,
+        open=True,
+    )
 
 
 class PostgresWorkspace:
