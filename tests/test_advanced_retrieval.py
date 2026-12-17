@@ -15,6 +15,16 @@ from langgraph_rag_backend import QueryRewrite, rewrite_query
 from workspace import db, initialize
 
 
+class VectorConfigurationTests(unittest.TestCase):
+    def test_cloud_key_is_trimmed_before_it_becomes_a_request_header(self):
+        document_index.vectors.cache_clear()
+        self.addCleanup(document_index.vectors.cache_clear)
+        with patch.dict(os.environ, {"QDRANT_URL":" https://example.invalid:6333 ",
+                                     "QDRANT_API_KEY":" fixture-key\r\n"}), patch("document_index.QdrantClient") as client:
+            document_index.vectors()
+        client.assert_called_once_with(url="https://example.invalid:6333", api_key="fixture-key", timeout=45)
+
+
 class AdvancedRetrievalTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()

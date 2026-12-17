@@ -216,7 +216,15 @@ def erase_document(thread, doc):
             AND status!='indexing' RETURNING id""",(doc["id"],thread)).fetchone()
     if not current:
         raise HTTPException(409,"Wait for indexing to finish.")
-    remove_vectors(thread_owner(thread),thread,doc["id"])
+    try:
+        remove_vectors(thread_owner(thread), thread, doc["id"])
+    except Exception as exc:
+        # Some HTTP transport errors include raw request header values.
+        LOG.warning("Document vector deletion failed (%s)", type(exc).__name__)
+        with db() as conn:
+            conn.execute("""UPDATE docs SET status='failed',error=? WHERE id=? AND thread=? AND status='deleting'""",
+                         ("Vector storage is unavailable. Retry deletion shortly.", doc["id"], thread))
+        raise HTTPException(503, "Document deletion could not reach vector storage. Try again shortly.") from None
     with db() as conn:
         conn.execute("DELETE FROM passages WHERE doc=? AND thread=?", (doc["id"],thread))
         conn.execute("DELETE FROM docs WHERE id=? AND thread=?", (doc["id"],thread))

@@ -94,6 +94,21 @@ class WorkspaceApiTests(unittest.TestCase):
             self.assertEqual(self.client.request(method,path,headers=self.visitor,json={"message":"x"}).status_code,404)
         self.assertEqual(self.client.get(self.base,headers=self.owner).status_code,200)
 
+    def test_vector_delete_failure_is_sanitized_and_can_be_retried(self):
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status) VALUES (?,?,?,'ready')",
+                         ("delete-fixture", self.thread, "fixture.pdf"))
+        with patch("api.remove_vectors", side_effect=RuntimeError("private-header-value")), self.assertLogs("api", "WARNING") as logs:
+            response = self.client.delete(self.base, headers=self.owner)
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("private-header-value", response.text + " ".join(logs.output))
+        documents = self.client.get(self.base + "/documents", headers=self.owner).json()
+        self.assertEqual(documents[0]["status"], "failed")
+        with patch("api.remove_vectors") as remove:
+            response = self.client.delete(self.base, headers=self.owner)
+        self.assertEqual(response.status_code, 200)
+        remove.assert_called_once()
+
     def test_cited_graph_turn_round_trips_through_chat_and_evaluation(self):
         evidence = [{"content":"Releases open at noon.","metadata":{"source_file":"policy.pdf","page":1}}]
         with db() as conn:

@@ -102,7 +102,8 @@ def parse(data, filename):
 def vectors():
     url = os.getenv("QDRANT_URL","").strip()
     if url:
-        return QdrantClient(url=url, api_key=os.getenv("QDRANT_API_KEY") or None, timeout=45)
+        api_key = os.getenv("QDRANT_API_KEY", "").strip()
+        return QdrantClient(url=url, api_key=api_key or None, timeout=45)
     return QdrantClient(path=str(DATA / "qdrant"))
 
 
