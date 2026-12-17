@@ -194,13 +194,12 @@ function App() {
     finally {setLoading(false);}
   }
 
-  async function attach(files, url) {
+  async function attach(files) {
     setUploading(true); setError("");
     let id;
     try {
       id = await ensureThread();
-      if (url) await api("/threads/"+id+"/websites",jsonBody({url}));
-      else for (const file of files) {
+      for (const file of files) {
         const form = new FormData(); form.append("file",file);
         await api("/threads/"+id+"/documents",{method:"POST",body:form});
       }
@@ -301,7 +300,7 @@ function App() {
         <div className="sidebar-label">YOUR WORKSPACE</div>
         <div className="sidebar-nav-item active"><MessageSquare size={16} /><span>Conversations</span></div>
 
-        <DocumentList docs={docs} disabled={locked} onDelete={deleteDoc} onRetry={retryDoc} onWebsite={url=>attach([],url)} />
+        <DocumentList docs={docs} disabled={locked} onDelete={deleteDoc} onRetry={retryDoc} />
         <div className="history-heading">
           <span>Recent</span><span className="history-count">{threads.length}</span>
         </div>

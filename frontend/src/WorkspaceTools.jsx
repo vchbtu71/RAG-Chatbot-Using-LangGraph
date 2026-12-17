@@ -42,17 +42,13 @@ export function Sources({ sources, threadId, answerId, onError }) {
   </div>;
 }
 
-export function DocumentList({ docs, disabled, onDelete, onRetry, onWebsite }) {
-  const [url,setUrl] = useState("");
+export function DocumentList({ docs, disabled, onDelete, onRetry }) {
   return <details className="side-tool" open={docs.length ? true : undefined}><summary>Documents ({docs.length})</summary>
     {docs.map(d => <div className="doc-row" key={d.id}><div><strong>{d.filename}</strong>
       <small>{d.status === "ready" ? d.pages+" pages · "+d.chunks+" passages" : d.status}{d.error && " · "+d.error}</small></div>
       {d.status === "failed" && <button disabled={disabled} onClick={() => onRetry(d.id)}>Retry</button>}
       <button disabled={disabled || d.status === "indexing"} aria-label={"Delete "+d.filename}
         onClick={() => { if (window.confirm("Delete "+d.filename+" from this conversation?")) onDelete(d.id); }}>×</button></div>)}
-    <form onSubmit={async e => { e.preventDefault(); if (await onWebsite(url)) setUrl(""); }}>
-      <input aria-label="Website URL" type="url" placeholder="https://example.com" required value={url} onChange={e=>setUrl(e.target.value)}/>
-      <button disabled={disabled}>Add website</button></form>
   </details>;
 }
 
