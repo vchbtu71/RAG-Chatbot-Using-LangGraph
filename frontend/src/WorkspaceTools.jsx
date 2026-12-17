@@ -57,7 +57,7 @@ export function Account({ profile, onError }) {
   const [name,setName] = useState("");
   const [password,setPassword] = useState("");
   const [mode,setMode] = useState("login");
-  const [options,setOptions] = useState({});
+  const [options,setOptions] = useState(null);
   useEffect(() => {
     const controller = new AbortController();
     api("/auth/options", {signal:controller.signal}).then(setOptions)
@@ -82,10 +82,18 @@ export function Account({ profile, onError }) {
   }
   return <details className="side-tool" open={!profile || undefined}><summary>{profile?.name || (profile ? "Guest workspace" : "Sign in")}</summary>
     {profile?.email && <p>{profile.email}</p>}
-    {!profile && options.google && <button onClick={() => googleSignIn().catch(error => onError(error.message))}>Sign in with Google</button>}
-    {!profile && options.guest && <button onClick={startGuest}>Start a guest session</button>}
+    {!profile && options?.google && <button className="google-signin" onClick={() => googleSignIn().catch(error => onError(error.message))}>
+      <svg viewBox="0 0 48 48" width="18" height="18" aria-hidden="true">
+        <path fill="#4285F4" d="M43.6 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h11c-.5 2.7-2 5-4.3 6.5v5.4h7c4.1-3.8 6.4-9.4 6.4-15.9Z" />
+        <path fill="#34A853" d="M24 44c5.9 0 10.9-2 14.5-5.5l-7-5.4c-2 1.3-4.5 2.1-7.5 2.1-5.8 0-10.7-3.9-12.5-9.1H4.3v5.7C7.9 39 15.4 44 24 44Z" />
+        <path fill="#FBBC05" d="M11.5 26.1a12 12 0 0 1 0-7.7v-5.7H4.3a20 20 0 0 0 0 19.1l7.2-5.7Z" />
+        <path fill="#EA4335" d="M24 9.3c3.2 0 6 .1 8.2 2.3l6.1-6.1C34.6 2 29.8 0 24 0 15.4 0 7.9 5 4.3 12.7l7.2 5.7C13.3 13.2 18.2 9.3 24 9.3Z" />
+      </svg>
+      <span>Continue with Google</span>
+    </button>}
+    {!profile && options?.guest && <button onClick={startGuest}>Start a guest session</button>}
     {profile && <button onClick={() => logout().catch(error => onError(error.message))}>Sign out</button>}
-    {!profile?.name &&
+    {((!profile && options && !options.google) || (profile && !profile.name)) &&
     <form onSubmit={submit}><select aria-label="Account action" value={mode} onChange={e=>setMode(e.target.value)}>
       <option value="login">Existing username</option>{profile && <option value="register">Save this guest workspace</option>}</select>
       <input required aria-label="Username" placeholder="Username" value={name} onChange={e=>setName(e.target.value)} autoComplete="username"/>

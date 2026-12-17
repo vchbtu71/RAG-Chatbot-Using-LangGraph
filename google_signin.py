@@ -104,6 +104,7 @@ def google_start(challenge: str, request: Request):
     url = "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
         "client_id": client_id, "redirect_uri": redirect, "response_type": "code",
         "scope": "openid email profile", "state": state, "nonce": nonce,
+        "prompt": "select_account",
         "code_challenge": pkce(verifier), "code_challenge_method": "S256",
     })
     response = RedirectResponse(url, status_code=303, headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
