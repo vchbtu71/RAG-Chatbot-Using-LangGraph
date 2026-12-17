@@ -43,7 +43,8 @@ export function Sources({ sources, threadId, answerId, onError }) {
 }
 
 export function DocumentList({ docs, disabled, onDelete, onRetry }) {
-  return <details className="side-tool" open={docs.length ? true : undefined}><summary>Documents ({docs.length})</summary>
+  if (!docs.length) return null;
+  return <details className="side-tool" open><summary>Documents ({docs.length})</summary>
     {docs.map(d => <div className="doc-row" key={d.id}><div><strong>{d.filename}</strong>
       <small>{d.status === "ready" ? d.pages+" pages · "+d.chunks+" passages" : d.status}{d.error && " · "+d.error}</small></div>
       {d.status === "failed" && <button disabled={disabled} onClick={() => onRetry(d.id)}>Retry</button>}
