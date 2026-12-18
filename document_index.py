@@ -34,11 +34,17 @@ from qdrant_client import QdrantClient, models
 from workspace import DATA, check_owner, db, postgres_enabled, rows, thread_owner
 
 LOG = logging.getLogger(__name__)
-DENSE = os.getenv("RETRIEVAL_DENSE_MODEL", "BAAI/bge-small-en-v1.5").strip()
-EMBEDDING_DIMENSIONS = {"BAAI/bge-small-en-v1.5":384,"BAAI/bge-base-en-v1.5":768}
+EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "local").strip().lower()
+if EMBEDDING_PROVIDER not in {"local", "qdrant_cloud"}:
+    raise RuntimeError("EMBEDDING_PROVIDER must be 'local' or 'qdrant_cloud'.")
+_default_dense = ("sentence-transformers/all-minilm-l6-v2" if EMBEDDING_PROVIDER == "qdrant_cloud"
+                  else "BAAI/bge-small-en-v1.5")
+DENSE = os.getenv("RETRIEVAL_DENSE_MODEL", _default_dense).strip()
+EMBEDDING_DIMENSIONS = {"BAAI/bge-small-en-v1.5":384,"BAAI/bge-base-en-v1.5":768,
+                        "sentence-transformers/all-minilm-l6-v2":384}
 COLLECTION = os.getenv("CONTEXTIQ_COLLECTION", "contextiq_hybrid_v2")
 LEGACY_COLLECTION = os.getenv("CONTEXTIQ_LEGACY_COLLECTION", "rag-chatbot-documents")
-VECTOR_VERSION = 2
+VECTOR_VERSION = 3 if EMBEDDING_PROVIDER == "qdrant_cloud" else 2
 SUFFIXES = {".pdf", ".docx", ".csv", ".xlsx", ".png", ".jpeg", ".jpg", ".webp", ".txt", ".md", ".html", ".htm"}
 MAX_BYTES = 25 * 1024**2
 _dense_inference_lock = Lock()
@@ -117,7 +123,8 @@ def vectors():
     url = os.getenv("QDRANT_URL","").strip()
     if url:
         api_key = os.getenv("QDRANT_API_KEY", "").strip()
-        return QdrantClient(url=url, api_key=api_key or None, timeout=45)
+        options = {"cloud_inference": True} if EMBEDDING_PROVIDER == "qdrant_cloud" else {}
+        return QdrantClient(url=url, api_key=api_key or None, timeout=45, **options)
     return QdrantClient(path=str(DATA / "qdrant"))
 
 
@@ -137,7 +144,9 @@ def _load_dense_model(*, lazy_load=False):
 
 
 def prefetch_dense_model():
-    """Fetch the configured weights during the Render build without starting ONNX inference."""
+    """Fetch local weights during build; cloud inference keeps model weights off the web worker."""
+    if EMBEDDING_PROVIDER == "qdrant_cloud":
+        return
     _load_dense_model(lazy_load=True)
 
 
@@ -153,6 +162,8 @@ def release_dense_model():
 
 
 def embed_passages(texts):
+    if EMBEDDING_PROVIDER == "qdrant_cloud":
+        return [models.Document(text=text, model=DENSE) for text in texts]
     if not low_memory_embedding():
         return list(dense_model().passage_embed(texts))
     # Keep this lock through iteration: FastEmbed evaluates the generator lazily.
@@ -161,6 +172,8 @@ def embed_passages(texts):
 
 
 def embed_query(text):
+    if EMBEDDING_PROVIDER == "qdrant_cloud":
+        return models.Document(text=text, model=DENSE)
     if not low_memory_embedding():
         return next(iter(dense_model().query_embed(text))).tolist()
     try:
@@ -322,8 +335,9 @@ def index_document(doc_id):
             sparse_embeddings = sparse_model().embed([chunk.page_content for _, chunk in items])
             points = [
                 models.PointStruct(id=str(uuid5(UUID(doc_id), str(offset+i))),
-                    vector={"dense":values_list(vec),"sparse":models.SparseVector(
-                        indices=values_list(sparse.indices),values=values_list(sparse.values))},
+                    vector={"dense":vec if EMBEDDING_PROVIDER == "qdrant_cloud" else values_list(vec),
+                            "sparse":models.SparseVector(
+                                indices=values_list(sparse.indices),values=values_list(sparse.values))},
                     payload={"user_id":user_id,"thread_id":thread,"document_id":doc_id,
                              "chunk_id":str(uuid5(UUID(doc_id),str(offset+i))),
                              "page":chunk.metadata["page"],"page_number":chunk.metadata["page"],

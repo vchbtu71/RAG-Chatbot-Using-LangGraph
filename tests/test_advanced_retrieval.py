@@ -16,6 +16,22 @@ from workspace import db, initialize, rows
 
 
 class VectorConfigurationTests(unittest.TestCase):
+    def test_qdrant_cloud_inference_keeps_dense_model_off_the_app_worker(self):
+        cloud_document = document_index.models.Document(text="passage", model="sentence-transformers/all-minilm-l6-v2")
+        with patch("document_index.EMBEDDING_PROVIDER", "qdrant_cloud"), \
+             patch("document_index.DENSE", "sentence-transformers/all-minilm-l6-v2"), \
+             patch("document_index.dense_model", side_effect=AssertionError("must not load FastEmbed")):
+            passages = document_index.embed_passages(["passage"])
+            query = document_index.embed_query("question")
+        self.assertEqual(passages[0], cloud_document)
+        self.assertIsInstance(query, document_index.models.Document)
+        self.assertEqual(query.model, "sentence-transformers/all-minilm-l6-v2")
+
+    def test_cloud_mode_skips_build_time_local_model_prefetch(self):
+        with patch("document_index.EMBEDDING_PROVIDER", "qdrant_cloud"), \
+             patch("document_index._load_dense_model", side_effect=AssertionError("should not download weights")):
+            document_index.prefetch_dense_model()
+
     def test_low_memory_inference_keeps_the_configured_model_and_bounds_batches(self):
         from unittest.mock import Mock
 

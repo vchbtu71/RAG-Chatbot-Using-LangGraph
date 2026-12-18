@@ -4,8 +4,7 @@ services:
     runtime: python
     plan: free
     buildCommand: >-
-      pip install uv && uv sync --frozen &&
-      uv run python -c "from document_index import prefetch_dense_model; prefetch_dense_model()"
+      pip install uv && uv sync --frozen
     startCommand: uv run uvicorn api:app --host 0.0.0.0 --port $PORT --no-access-log
     healthCheckPath: /api/health
     envVars:
@@ -27,6 +26,12 @@ services:
         value: "true"
       - key: EMBEDDING_LOW_MEMORY
         value: "true"
+      - key: EMBEDDING_PROVIDER
+        value: qdrant_cloud
+      - key: RETRIEVAL_DENSE_MODEL
+        value: sentence-transformers/all-minilm-l6-v2
+      - key: CONTEXTIQ_COLLECTION
+        value: contextiq_qdrant_minilm_v3
       - key: HF_HUB_DISABLE_XET
         value: "1"
       - key: RETRIEVAL_RERANKER
