@@ -94,6 +94,54 @@ class WorkspaceApiTests(unittest.TestCase):
             self.assertEqual(self.client.request(method,path,headers=self.visitor,json={"message":"x"}).status_code,404)
         self.assertEqual(self.client.get(self.base,headers=self.owner).status_code,200)
 
+    def test_private_pdf_file_and_citation_excerpt_use_original_pages_and_owner(self):
+        with pymupdf.open() as pdf:
+            pdf.new_page().insert_text((60,60),"Page one evidence")
+            pdf.new_page().insert_text((60,60),"Page two revenue evidence")
+            pdf.set_toc([[1,"Financial results",2]])
+            body = pdf.tobytes()
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) "
+                         "VALUES ('citation-doc',?,'annual-report.pdf','ready',?,0)",(self.thread,body))
+        api.evaluations.save_answer_snapshot(
+            answer_id="citation-answer",conversation_id=self.thread,question="What was revenue?",
+            answer="Revenue increased [1].",contexts=[api.RetrievedContext(content="Revenue increased 12%.",metadata={
+                "citation_id":1,"document_id":"citation-doc","chunk_id":"stable-chunk-id",
+                "source_file":"annual-report.pdf","source_filename":"annual-report.pdf",
+                "page":2,"page_number":2,"section":"Financial results"})])
+
+        file_path = self.base+"/documents/citation-doc/file"
+        file_response = self.client.get(file_path,headers=self.owner)
+        self.assertEqual(file_response.status_code,200)
+        self.assertEqual(file_response.headers["content-type"],"application/pdf")
+        self.assertIn("no-store",file_response.headers["cache-control"])
+        with pymupdf.open(stream=file_response.content,filetype="pdf") as restored:
+            self.assertEqual(len(restored),2)
+            self.assertIn("Page two revenue",restored[1].get_text())
+        self.assertEqual(self.client.get(file_path,headers=self.visitor).status_code,404)
+
+        citation_path = self.base+"/answers/citation-answer/sources/1"
+        excerpt = self.client.get(citation_path,headers=self.owner)
+        self.assertEqual(excerpt.status_code,200,excerpt.text)
+        self.assertEqual(excerpt.json()["chunk_id"],"stable-chunk-id")
+        self.assertEqual(excerpt.json()["page_number"],2)
+        self.assertEqual(excerpt.json()["section"],"Financial results")
+        self.assertEqual(self.client.get(self.base+"/answers/citation-answer/sources/2",
+                                         headers=self.owner).status_code,404)
+        self.assertEqual(self.client.get(citation_path,headers=self.visitor).status_code,404)
+
+        with patch("api.remove_vectors"):
+            self.client.delete(self.base+"/documents/citation-doc",headers=self.owner)
+        self.assertEqual(self.client.get(file_path,headers=self.owner).status_code,404)
+        self.assertEqual(self.client.get(citation_path,headers=self.owner).status_code,404)
+
+    def test_pdf_upload_rejects_non_pdf_bytes_and_sanitizes_filename(self):
+        response = self.client.post(self.base+"/documents",headers=self.owner,
+                                    files={"file":("../<report>.pdf",b"not a pdf","application/pdf")})
+        self.assertEqual(response.status_code,415)
+        safe = api.sanitize_filename("..\\report:<2026>.pdf")
+        self.assertEqual(safe,"report2026.pdf")
+
     def test_vector_delete_failure_is_sanitized_and_can_be_retried(self):
         with db() as conn:
             conn.execute("INSERT INTO docs(id,thread,filename,status) VALUES (?,?,?,'ready')",
@@ -136,7 +184,9 @@ class WorkspaceApiTests(unittest.TestCase):
         self.assertIn("At noon [1].",result.text)
         history = self.client.get(self.base,headers=self.owner).json()["messages"]
         answer = history[-1]["answer_id"]
-        self.assertEqual(history[-1]["sources"],evidence)
+        self.assertEqual(history[-1]["sources"][0]["content"],evidence[0]["content"])
+        self.assertEqual(history[-1]["sources"][0]["metadata"]["source_file"],"policy.pdf")
+        self.assertEqual(history[-1]["sources"][0]["metadata"]["citation_id"],1)
         path = f"/api/evaluation/answer/{answer}/snapshot?conversation_id={self.thread}"
         self.assertEqual(self.client.get(path,headers=self.owner).status_code,200)
         self.assertEqual(self.client.get(path,headers=self.visitor).status_code,404)

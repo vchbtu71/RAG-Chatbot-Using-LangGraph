@@ -1,4 +1,4 @@
-import { api } from "../client.js";
+import { api, request as authenticatedRequest } from "../client.js";
 
 function request(path, options) {
   return api("/evaluation" + path, options);
@@ -27,4 +27,12 @@ export function getAnswerHistory(answerId, signal) {
 export function getAnswerSnapshot(answerId, conversationId, signal) {
   const query = new URLSearchParams({ conversation_id: conversationId });
   return request(`/answer/${encodeURIComponent(answerId)}/snapshot?${query}`, { signal });
+}
+
+export function getLatestBenchmark(signal) {
+  return authenticatedRequest("/evaluation/benchmarks/latest", { signal }).then((response) => response.json());
+}
+
+export function downloadBenchmarkCsv() {
+  return authenticatedRequest("/evaluation/benchmarks/export.csv").then((response) => response.blob());
 }

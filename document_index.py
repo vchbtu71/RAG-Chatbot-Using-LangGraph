@@ -118,6 +118,35 @@ def parse(data, filename):
         raise ValueError("Unsupported document type.")
 
 
+def pdf_page_sections(data, filename):
+    """Map original 1-based PDF page numbers to their nearest outline section."""
+    if Path(filename).suffix.lower() != ".pdf":
+        return {}
+    import pymupdf
+
+    sections = {}
+    with pymupdf.open(stream=data, filetype="pdf") as pdf:
+        hierarchy = []
+        outline = []
+        for level, title, page, *_rest in pdf.get_toc():
+            level, page, title = int(level), int(page), " ".join(str(title).split())
+            if page < 1 or not title:
+                continue
+            hierarchy = hierarchy[:max(0,level-1)]
+            hierarchy.append(title)
+            outline.append((page," > ".join(hierarchy)))
+        outline.sort(key=lambda item:item[0])
+        current = ""
+        cursor = 0
+        for page_number in range(1, len(pdf) + 1):
+            while cursor < len(outline) and outline[cursor][0] <= page_number:
+                current = outline[cursor][1]
+                cursor += 1
+            if current:
+                sections[page_number] = current[:500]
+    return sections
+
+
 @lru_cache(maxsize=1)
 def vectors():
     url = os.getenv("QDRANT_URL","").strip()
@@ -329,6 +358,7 @@ def index_document(doc_id):
         batch = []
         total_pages = 0
         total_chunks = 0
+        page_sections = pdf_page_sections(data, filename)
 
         def upsert_batch(items, offset):
             embeddings = embed_passages([chunk.page_content for _, chunk in items])
@@ -342,6 +372,7 @@ def index_document(doc_id):
                              "chunk_id":str(uuid5(UUID(doc_id),str(offset+i))),
                              "page":chunk.metadata["page"],"page_number":chunk.metadata["page"],
                              "body":chunk.page_content,"filename":filename,"source_filename":filename,
+                             "section":chunk.metadata.get("section"),
                              "vector_version":VECTOR_VERSION,"embedding_model":DENSE})
                 for i,((_,chunk),vec,sparse) in enumerate(zip(items,embeddings,sparse_embeddings,strict=True))]
             client.upsert(COLLECTION, points, wait=True)
@@ -350,7 +381,8 @@ def index_document(doc_id):
                                  [(chunk.page_content,doc_id,thread,page) for page,chunk in items])
 
         for total_pages, body in enumerate(parse(data, filename), 1):
-            page_document = Document(page_content=body, metadata={"page":total_pages})
+            page_document = Document(page_content=body, metadata={"page":total_pages,
+                                      "section":page_sections.get(total_pages)})
             for chunk in splitter.split_documents([page_document]):
                 total_chunks += 1
                 if total_chunks > 10000:
@@ -494,6 +526,7 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
     result = [{"content":item["body"],"metadata":{
         "document_id":item["doc"],"chunk_id":item["chunk_id"],"source_file":item["filename"],
         "source_filename":item["filename"],"page":item["page"],"page_number":item["page"],
+        "section":item.get("section"),
         "retrieval_rank":rank,"score":float(rerank_scores[item["chunk_id"]] if item["chunk_id"] in rerank_scores else item["rrf_score"]),
         "rrf_score":item["rrf_score"],"dense_rank":item.get("dense_rank"),
         "dense_score":item.get("dense_score"),"sparse_rank":item.get("sparse_rank"),
@@ -590,7 +623,8 @@ def point_item(point,user_id,thread,names):
     doc=payload["document_id"]
     return {"doc":doc,"page":int(payload.get("page_number",payload.get("page",1))),
             "body":body,"filename":payload.get("source_filename",payload.get("filename",names[doc])),
-            "chunk_id":payload.get("chunk_id",str(point.id)),"qdrant_score":float(point.score)}
+            "chunk_id":payload.get("chunk_id",str(point.id)),"section":payload.get("section"),
+            "qdrant_score":float(point.score)}
 
 
 def reciprocal_rank_fusion(dense,sparse,k=60,*,extra_branches=()):
@@ -645,6 +679,7 @@ def legacy_point_item(point,user_id,thread,names,owners_by_filename=None):
         return None
     return {"doc":doc_id,"page":int(payload.get("page_number",payload.get("page",1))),
             "body":body,"filename":filename,"chunk_id":payload.get("chunk_id",str(point.id)),
+            "section":payload.get("section"),
             "qdrant_score":float(point.score)}
 
 

@@ -24,6 +24,27 @@ class AgenticGraphTests(unittest.TestCase):
         return {"configurable": {"thread_id": "thread-a", "user_id": "owner-a", **configurable},
                 "recursion_limit": 30}
 
+    def test_answer_generation_requests_structured_citation_references(self):
+        captured = {}
+
+        class Model:
+            def with_structured_output(self, schema, **options):
+                captured["schema"] = schema
+                captured["options"] = options
+                return self
+
+            def invoke(self, messages, **_kwargs):
+                captured["prompt"] = messages[-1].content
+                return {"answer":"Revenue was $120 million [1].","citation_ids":[1]}
+
+        with patch.object(agent,"client",return_value=Model()):
+            result=agent.ask(self.config(),"Use only cited evidence",{"sources":{1:{"text":"Revenue was $120 million."}}})
+        self.assertIsInstance(result,agent.CitedAnswer)
+        self.assertEqual(result.citation_ids,[1])
+        self.assertIs(captured["schema"],agent.CitedAnswer)
+        self.assertEqual(captured["options"]["method"],"json_schema")
+        self.assertIn("Revenue was $120 million",captured["prompt"])
+
     def test_query_rewrite_preserves_followup_context(self):
         state = {"original_query": "What about its risks?", "retrieval_retry_count": 0,
                  "messages": [HumanMessage(content="Compare Acme and Northwind."),
@@ -191,7 +212,8 @@ class AgenticGraphTests(unittest.TestCase):
         ), patch.object(agent, "ask", return_value="The resume shows RAG experience [1]."):
             result = graph.invoke({"messages": [HumanMessage(content="What is on my resume?")]}, self.config())
         self.assertTrue(result["grounding_valid"])
-        self.assertEqual(result["evidence"], evidence)
+        self.assertEqual(result["evidence"][0]["content"],evidence[0]["content"])
+        self.assertEqual(result["evidence"][0]["metadata"]["citation_id"],1)
 
     def test_no_ready_document_abstains_without_general_generation(self):
         graph = agent.build_graph(InMemorySaver())
@@ -224,13 +246,36 @@ class AgenticGraphTests(unittest.TestCase):
             ]
         ) as judge, patch.object(agent, "search", return_value=evidence) as search, patch.object(
             agent, "rerank_contexts", return_value=evidence
-        ), patch.object(agent, "ask", side_effect=["Starts at noon [2].", "Starts at noon [1]."]) as generate:
+        ), patch.object(agent, "ask", side_effect=[
+            agent.CitedAnswer(answer="Starts at noon [2].",citation_ids=[2]),
+            agent.CitedAnswer(answer="Starts at noon [1].",citation_ids=[1]),
+        ]) as generate:
             result = graph.invoke({"messages":[HumanMessage(content="When?")]}, self.config())
         search.assert_called_once()
         self.assertEqual(judge.call_count, 3)
         self.assertEqual(result["generation_retry_count"], 1)
         self.assertEqual(result["messages"][-1].text, "Starts at noon [1].")
         self.assertIn("previous attempt failed validation", generate.call_args.args[1])
+
+    def test_structured_citation_ids_must_match_inline_answer_markers(self):
+        graph=agent.build_graph(InMemorySaver())
+        evidence=[{"content":"Revenue grew 12%.","metadata":{"document_id":"owned","chunk_id":"chunk-1"}}]
+        with patch.object(agent,"doc_list",return_value=[{"id":"owned","status":"ready"}]), patch.object(
+            agent,"_invoke_structured",side_effect=[
+                agent.IntentDecision(route="documents"),agent.ContextGrade(sufficient=True),
+                agent.GroundingCheck(grounded=True,supported_citation_ids=[1]),
+            ]
+        ) as judge, patch.object(agent,"search",return_value=evidence), patch.object(
+            agent,"rerank_contexts",side_effect=lambda _query,items:items
+        ), patch.object(agent,"ask",side_effect=[
+            agent.CitedAnswer(answer="Revenue grew 12% [1].",citation_ids=[2]),
+            agent.CitedAnswer(answer="Revenue grew 12% [1].",citation_ids=[1]),
+        ]) as generate:
+            result=graph.invoke({"messages":[HumanMessage(content="What was the revenue growth?")]},self.config())
+        self.assertEqual(generate.call_count,2)
+        self.assertEqual(judge.call_count,3)
+        self.assertEqual(result["messages"][-1].text,"Revenue grew 12% [1].")
+        self.assertEqual(result["termination_status"],"completed")
 
     def test_grounding_can_request_fresh_evidence_once_for_a_new_draft(self):
         graph = agent.build_graph(InMemorySaver())
@@ -252,7 +297,8 @@ class AgenticGraphTests(unittest.TestCase):
                          ["When is the event?", "event weekday and start time"])
         self.assertEqual(result["generation_retry_count"], 1)
         self.assertEqual(result["retrieval_retry_count"], 1)
-        self.assertEqual(result["evidence"], second)
+        self.assertEqual(result["evidence"][0]["content"],second[0]["content"])
+        self.assertEqual(result["evidence"][0]["metadata"]["citation_id"],1)
 
     def test_wrong_owner_cannot_read_document_catalog_or_call_model(self):
         from fastapi import HTTPException

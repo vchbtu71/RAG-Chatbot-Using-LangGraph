@@ -76,3 +76,38 @@ prove the source document is correct.
 For a meaningful comparison, ask one focused question, inspect its retrieved
 contexts, and provide a trusted reference answer when you want to score
 Context Precision, Context Recall, and Answer Correctness.
+
+## Reproducible benchmark and regression suite
+
+`datasets/rag_eval_v1.jsonl` contains 61 labeled cases with categories,
+conversation history, expected behavior and source evidence. The benchmark
+indexes the deterministic synthetic manuals in a temporary local workspace
+and compares dense baseline (A), hybrid RRF (B), hybrid plus reranker (C),
+and—only with `--agentic`—the real adaptive LangGraph workflow (D). Dataset,
+generation model and shared settings are recorded in each JSON artifact.
+Each generated arm stores the exact contexts passed to the answer stage before
+RAGAS evaluates it. Failed judge setup, failed metrics and unavailable metrics
+remain distinguishable.
+
+```powershell
+.\.venv\Scripts\python.exe -m evaluation.benchmark --limit 250 --baseline-repeats 2
+.\.venv\Scripts\python.exe -m evaluation.benchmark --limit 250 --agentic --ragas --baseline-repeats 2
+```
+
+Generation and judge modes call external model APIs and may incur cost. Price
+estimates are reported only when `MODEL_PRICES_JSON` supplies per-million
+token rates. The JSON report preserves per-query retrieval contexts, metadata,
+scores and failures; CSV flattens those query results for spreadsheet review.
+The signed-in app's evaluation panel exposes the latest saved JSON summary and
+downloads the CSV. `--baseline-repeats` measures dense retrieval variation;
+one run deliberately reports an uncalibrated threshold. Repeated small-suite
+variation is provisional and should not be treated as a statistically stable
+release gate.
+
+Human judge reliability is not yet validated. The ten-case
+`datasets/human_review_template.csv` is intentionally blank; complete it with
+an independent review before reporting human agreement. Benchmark fixtures
+are synthetic text manuals and do not contain real PDF page numbers. The
+agentic smoke call in this environment could not reach Groq, so no agentic
+quality or RAGAS scores are claimed. See [BENCHMARK.md](BENCHMARK.md) for the
+measured retrieval results, limitations and reproduction details.

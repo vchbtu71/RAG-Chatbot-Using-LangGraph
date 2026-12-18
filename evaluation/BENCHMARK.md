@@ -1,23 +1,60 @@
-# Retrieval benchmark
+# Reproducible RAG benchmark
 
-Run: 50 question/reference pairs from ten synthetic manuals in `benchmark_cases.json`, same local Qdrant corpus, current BGE-small embeddings and deterministic hashed-token sparse vectors. Runtime: this Windows development host, Qdrant local, CPU inference. Each arm uses the same questions and indexed documents. These results are retrieval-only: no answer generation, RAGAS judge calls, token consumption, or API cost is included.
+## Dataset
 
-| Retrieval arm | Document Hit@1 | Document Hit@5 | MRR@5 | Expected passage in top 5 | Mean latency | p50 | p95 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Dense-only, top 5 | 100% | 100% | 1.00 | 100% | 15.2 ms | 14.7 ms | 19.1 ms |
-| Dense + sparse + RRF, top 20 per branch | 98% | 100% | 0.99 | 100% | 16.3 ms | 15.3 ms | 24.5 ms |
-| Dense + sparse + RRF + cross-encoder, 20 candidates to 5 | 100% | 100% | 1.00 | 100% | 872.3 ms | 792.8 ms | 837.9 ms |
+`datasets/rag_eval_v1.jsonl` is the versioned 61-case suite. It has 30 simple factual questions, 10 exact-keyword cases, 10 semantic paraphrases, 5 conversational follow-ups with history, 2 multi-document comparisons, 1 unanswerable, 1 ambiguous, 1 adversarial document instruction and 1 calculator-tool case. The first 50 fact records derive from the ten synthetic policy manuals in `benchmark_cases.json`; added cases have explicit expected behavior and source evidence. `page_number: null` is intentional: these fixtures are plain text manuals, not PDFs. The evaluation does not invent page numbers.
 
-The reranked arm used cached `BAAI/bge-reranker-base` on CPU. Its mean cross-encoder stage was 856.8 ms. The mean includes a cold first inference, so it is higher than p95. Production defaults to the much smaller `Xenova/ms-marco-MiniLM-L-6-v2`; that specific model was not cached here and these timings must not be presented as MiniLM timings. The sparse leg used the default deterministic hashed-token BM25-compatible encoder with Qdrant's IDF modifier. The optional FastEmbed `Qdrant/bm25` model was not downloaded because this environment could not resolve Hugging Face (`getaddrinfo failed`).
+`datasets/human_review_template.csv` selects ten representative cases. It is an annotation form, not completed human-review data. Human agreement and judge reliability are therefore still unmeasured. Before describing the cases as human-reviewed, complete the template with an independent reviewer and retain the filled file with the benchmark run.
 
-No universal relevance threshold is enabled. The scores are from one small synthetic corpus and do not calibrate a threshold for other corpora. Dense-only already found all expected passages in this particular set; hybrid RRF had one lower document Hit@1; reranking restored Hit@1 but substantially increased CPU latency. These measurements do not demonstrate a general quality improvement or hosted Render performance.
+## Run it
 
-`retrieval_results.json` contains all query-level ranks, expected-passage hits, measured stage latencies, actual retrieval mode and indexed contexts. Run the benchmark again with:
+The runner creates an isolated temporary workspace and local Qdrant corpus. It does not read or write production Qdrant, the user's documents, or chat history. The default run compares A dense baseline, B dense+sparse RRF, and C hybrid plus reranking over the same dataset and model/index configuration. It writes JSON and CSV to `evaluation/reports/latest.json` and `latest.csv`; the authenticated evaluation panel reads those files for the comparison dashboard.
 
 ```powershell
-uv run python -m evaluation.benchmark --limit 50 --output evaluation/retrieval_results.json --reranker-model BAAI/bge-reranker-base
+.\.venv\Scripts\python.exe -m evaluation.benchmark --limit 250 --baseline-repeats 2
+npm --prefix frontend run build
 ```
 
-The benchmark can run a separate BGE-base embedding experiment using `--embedding-model BAAI/bge-base-en-v1.5`. BGE-base has 768 dimensions and must use a fresh, versioned benchmark collection. It was not measured in the run above because no local weights were cached and network access was unavailable. To test the configured smaller reranker, use the default `--reranker-model Xenova/ms-marco-MiniLM-L-6-v2` after its model weights are available locally.
+To run the real adaptive LangGraph arm D and incur generation API usage:
 
-The optional `--ragas` mode additionally generates answers and calls the configured RAGAS judge. That measures a different pipeline, consumes provider tokens, and can incur cost; results are written per question only when this flag is explicitly supplied.
+```powershell
+.\.venv\Scripts\python.exe -m evaluation.benchmark --limit 250 --agentic
+```
+
+To also generate A/B/C answers with the same configured Groq model and score all generated answers using the configured RAGAS judge:
+
+```powershell
+.\.venv\Scripts\python.exe -m evaluation.benchmark --limit 250 --agentic --ragas --baseline-repeats 2
+```
+
+The generation and judge modes make external API requests and may incur provider charges. They are opt-in. They capture the exact per-arm contexts in `AnswerSnapshot` before RAGAS scoring; RAGAS evaluation does not re-run retrieval. Per-metric failures/unavailable results are retained explicitly. Price estimates remain null unless `MODEL_PRICES_JSON` contains the configured model's input/output price per million tokens.
+
+The runner records dataset version, generation/judge/embedding model IDs, prompt version, chunk size/overlap, top-k, candidate count, RRF constant, sparse encoder, reranker, rank results, stage latencies, contexts and (when generation runs) tokens, cost, retries, routing, citation, abstention, tool and task results. A run without `--agentic` clearly marks D as not run. The current dataset has no web/stock tool cases; tool-call success is therefore null unless a case actually invokes a tool.
+
+## Actual local retrieval-only measurement
+
+Measured on this Windows development host with local Qdrant, cached BGE-small dense embeddings, hashed BM25-compatible sparse vectors and cached local cross-encoder. The run was `python -m evaluation.benchmark --limit 61 --baseline-repeats 2 --output evaluation/reports/latest.json`. It used 61 cases, of which 58 have labeled supporting passages; unanswerable, ambiguous and calculator cases are excluded from retrieval Recall@5/MRR denominators. Results are from this synthetic corpus only.
+
+| Arm | Document Hit@1 | Recall@5 | MRR@5 | Mean retrieval | p50 | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A · Dense baseline | 98.3% | 100.0% | 0.991 | 31.2 ms | 24.3 ms | 61.2 ms |
+| B · Hybrid + RRF | 96.6% | 98.3% | 0.974 | 32.7 ms | 26.4 ms | 70.0 ms |
+| C · Hybrid + reranking | 98.3% | 100.0% | 0.991 | 284.3 ms | 254.8 ms | 419.8 ms |
+
+Recall@5 is the per-query fraction of labeled source documents found within the first five chunks; MRR@5 uses the first relevant document's rank. Expected-passage Hit@5 is separately retained in each query record. Multi-document questions therefore receive partial recall when only one of their supporting sources is returned.
+
+Two dense baseline runs observed Recall@5 100% both times; sample standard deviation is 0.0. This gives a *provisional observed tolerance of zero* for this tiny synthetic set, not a statistically robust universal regression gate. Increase suite size and repeat across content/configuration changes before using it as a release threshold. Reranking improved Hit@1 over B on this set, but did not improve Recall@5 over A and added 249.1 ms mean reranking time in this run. No general improvement is claimed.
+
+The checked-in JSON/CSV report is the machine-readable record for this run, including per-query retrieved metadata. These are local retrieval measurements, not Render latency. No generation, RAGAS judging, token/cost, tool, route, citation, abstention or task-completion results are claimed by this retrieval-only run.
+
+An agentic smoke run was attempted, but the environment could not connect to the configured Groq API. Its safe fallback abstained and did not complete the question; it is not evidence of agentic answer quality. Run `--agentic` from an environment with working provider connectivity to measure D. Run `--ragas` only when judge credentials and budget are available. A representative human review remains pending.
+
+## Interpretation and extensions
+
+- Dense retrieval finds semantic neighbors in embedding space.
+- Sparse retrieval ranks shared terms using a BM25-compatible hashed-token representation and Qdrant IDF.
+- Reciprocal Rank Fusion combines dense and sparse *rank positions* so scores from different retrievers do not need to share a scale.
+- A cross-encoder reads each query/candidate pair jointly and reorders fused candidates; the extra inference time is measured separately.
+- Agentic RAG adds query routing, query rewriting, evidence grading, bounded retries, tools, answer generation and grounding checks. It must be measured with `--agentic`, not inferred from retrieval-only scores.
+
+Use `--dataset PATH`, `--limit N`, `--embedding-model BAAI/bge-base-en-v1.5`, `--reranker-model ...`, `--baseline-repeats N`, `--agentic`, `--ragas`, and `--output PATH` to reproduce or vary a run. Embedding changes use the runner's isolated fresh collection; they do not migrate production vectors. Keep dataset, model, prompt and retrieval settings identical when comparing arms. For a small manual pull-request check, run `--limit 10`; there is deliberately no CI/CD workflow in this project.

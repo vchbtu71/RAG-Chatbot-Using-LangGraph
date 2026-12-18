@@ -20,6 +20,7 @@
 .answer-tools { margin: 10px 0; }
 .answer-tools section { border-left: 2px solid var(--theme-accent); padding: 4px 10px; margin: 10px 0; }
 .answer-tools section p { margin: 5px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer-tools .source-section { display: block; color: var(--text-dim); font-size: 11px; }
 .rating { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
 .pdf-preview { width: 100%; height: min(480px, 65vh); border: 1px solid var(--theme-line); }
 .pdf-page { display: block; max-width: 100%; max-height: 72vh; margin-top: 6px; }

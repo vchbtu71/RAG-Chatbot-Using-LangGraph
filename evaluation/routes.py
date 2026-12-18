@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import logging
+import json
 from typing import Any
+from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Query, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Path as ApiPath, Query, status
+from fastapi.responses import FileResponse
 
 from evaluation.persistence import (
     create_evaluation_run,
@@ -25,6 +28,27 @@ from evaluation.schemas import (
 
 _LOGGER = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/evaluation", tags=["evaluation"])
+_REPORT = Path(__file__).resolve().parent / "reports" / "latest.json"
+
+
+@router.get("/benchmarks/latest")
+def latest_benchmark() -> dict[str, Any]:
+    """Return the latest manually generated benchmark report, if present."""
+    if not _REPORT.is_file():
+        raise HTTPException(status_code=404, detail="No benchmark report has been generated yet.")
+    try:
+        payload = json.loads(_REPORT.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise HTTPException(status_code=503, detail="The latest benchmark report is unavailable.") from None
+    return payload
+
+
+@router.get("/benchmarks/export.csv")
+def export_benchmark_csv() -> FileResponse:
+    path = _REPORT.with_suffix(".csv")
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="No benchmark CSV has been generated yet.")
+    return FileResponse(path, media_type="text/csv; charset=utf-8", filename="rag-benchmark-latest.csv")
 
 
 def _run_view(run: Any) -> EvaluationRunResponse:
@@ -135,7 +159,7 @@ def start_evaluation(
 
 @router.get("/{evaluation_id}", response_model=EvaluationRunResponse)
 def get_evaluation(
-    evaluation_id: str = Path(min_length=1, max_length=255),
+    evaluation_id: str = ApiPath(min_length=1, max_length=255),
 ) -> EvaluationRunResponse:
     run = get_evaluation_run(evaluation_id)
     if run is None:
@@ -145,7 +169,7 @@ def get_evaluation(
 
 @router.get("/answer/{answer_id}/snapshot", response_model=AnswerSnapshot)
 def get_answer_evaluation_snapshot(
-    answer_id: str = Path(min_length=1, max_length=255),
+    answer_id: str = ApiPath(min_length=1, max_length=255),
     conversation_id: str = Query(min_length=1, max_length=255),
 ) -> AnswerSnapshot:
     snapshot = get_answer_snapshot(answer_id, conversation_id)
@@ -156,7 +180,7 @@ def get_answer_evaluation_snapshot(
 
 @router.get("/history/{answer_id}", response_model=list[EvaluationRunResponse])
 def get_answer_evaluation_history(
-    answer_id: str = Path(min_length=1, max_length=255),
+    answer_id: str = ApiPath(min_length=1, max_length=255),
 ) -> list[EvaluationRunResponse]:
     if get_answer_snapshot_by_id(answer_id) is None:
         raise HTTPException(status_code=404, detail="Answer not found.")
@@ -168,7 +192,7 @@ def get_answer_evaluation_history(
     response_model=list[EvaluationRunResponse],
 )
 def get_conversation_evaluation_history(
-    conversation_id: str = Path(min_length=1, max_length=255),
+    conversation_id: str = ApiPath(min_length=1, max_length=255),
 ) -> list[EvaluationRunResponse]:
     if not list_answer_snapshots(conversation_id):
         raise HTTPException(status_code=404, detail="Conversation not found.")

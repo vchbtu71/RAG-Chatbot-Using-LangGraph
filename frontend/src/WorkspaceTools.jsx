@@ -1,17 +1,29 @@
 import { useEffect, useRef, useState } from "react";
-import { api, API_URL, jsonBody, request } from "./client.js";
+import { api, jsonBody, request } from "./client.js";
 
 export function Sources({ sources, threadId, answerId, onError }) {
   const [preview, setPreview] = useState(null);
+  const [previewError, setPreviewError] = useState("");
   const [saved, setSaved] = useState("");
   const [report, setReport] = useState(null);
+  const [sourceState, setSourceState] = useState({});
   useEffect(() => () => { if (preview?.blob) URL.revokeObjectURL(preview.blob); }, [preview]);
   async function view(meta) {
+    setPreviewError("");
     try {
-      const blob = meta.resume ? null : URL.createObjectURL(await (await request(
-        "/threads/" + threadId + "/documents/" + meta.document_id + "/preview?page=" + (meta.page || 1))).blob());
-      setPreview({ blob, url: blob || (API_URL + "/api/resume#page=" + (meta.page || 1)), page:meta.page });
-    } catch (e) { onError(e.message); }
+      const path = meta.resume ? "/resume" : "/threads/" + threadId + "/documents/" + meta.document_id + "/file";
+      const blob = URL.createObjectURL(await (await request(path)).blob());
+      setPreview({ blob, url: blob + "#page=" + (meta.page_number || meta.page || 1), page:meta.page_number || meta.page });
+    } catch { setPreviewError("The original PDF is unavailable. The saved citation excerpt is still shown above."); }
+  }
+  async function verifyExcerpt(citationId) {
+    try {
+      const result = await api("/threads/" + threadId + "/answers/" + encodeURIComponent(answerId) +
+        "/sources/" + citationId);
+      setSourceState(current => ({...current,[citationId]:{excerpt:result.excerpt,available:result.available}}));
+    } catch (e) {
+      setSourceState(current => ({...current,[citationId]:{error:e.message}}));
+    }
   }
   async function rate(rating, detail = "") {
     try {
@@ -22,17 +34,25 @@ export function Sources({ sources, threadId, answerId, onError }) {
   return <div className="answer-tools">
     {!!sources?.length && <details><summary>Sources ({sources.length})</summary>{sources.map((source, i) => {
       const m = source.metadata;
+      const citationId = Number(m.citation_id || i + 1);
+      const excerptState = sourceState[citationId];
       const externalUrl = /^https?:\/\//i.test(m.source_url || "") ? m.source_url : "";
-      return <section key={i} id={"source-"+answerId+"-"+(i+1)}>
-        <strong>[{i+1}] {m.source_file || "Source"}{externalUrl ? " · Website" : ` · ${m.source_file?.endsWith(".xlsx") ? "Sheet" : "Page"} ${m.page || 1}`}</strong>
+      return <section key={m.chunk_id || m.document_id || i} id={"source-"+answerId+"-"+citationId}>
+        <strong>[{citationId}] {m.source_file || "Source"}{externalUrl ? " · Website" : ` · ${m.source_file?.endsWith(".xlsx") ? "Sheet" : "Page"} ${m.page_number || m.page || 1}`}</strong>
+        {m.section && <small className="source-section">{m.section}</small>}
         {externalUrl && <a href={externalUrl} target="_blank" rel="noopener noreferrer">Open source</a>}
-        <p>{source.content}</p>
-        {(m.document_id || m.resume) && /\.pdf$/i.test(m.source_file) && <button onClick={() => view(m)}>Preview page {m.page}</button>}
+        <p>{excerptState?.excerpt || source.content}</p>
+        {m.document_id && !externalUrl && <button onClick={() => verifyExcerpt(citationId)}>Verify saved excerpt</button>}
+        {excerptState?.error && <small role="status">Original source is unavailable; showing the saved answer excerpt.</small>}
+        {excerptState?.available === false && <small role="status">This document is no longer indexed; the saved excerpt is retained.</small>}
+        {m.document_id && !externalUrl && /\.pdf$/i.test(m.source_file || "") &&
+          <button onClick={() => view(m)}>Open PDF at page {m.page_number || m.page}</button>}
       </section>;
     })}</details>}
+    {previewError && <p role="status">{previewError}</p>}
     {preview && <div><button onClick={() => setPreview(null)}>Close PDF</button>
-      {preview.blob ? <img alt={"Source PDF page "+preview.page} src={preview.url} className="pdf-page" /> :
-        <iframe title="Source PDF preview" src={preview.url} className="pdf-preview" />}</div>}
+      <iframe title={"Source PDF at page "+preview.page} src={preview.url} className="pdf-preview" />
+    </div>}
     {answerId && <div className="rating" aria-label="Answer feedback">
       {["helpful","unhelpful","incorrect"].map(r => <button key={r} aria-pressed={saved === r}
         onClick={() => r === "incorrect" ? setReport("") : rate(r)}>{r === "incorrect" ? "Report incorrect answer" : r}</button>)}

@@ -11,6 +11,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import unicodedata
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -81,6 +82,8 @@ async def private_cache_control(request: Request, call_next):
 
 
 async def evaluation_access(request: Request, uid=Depends(principal)):
+    if request.url.path.startswith("/api/evaluation/benchmarks/"):
+        return
     args = request.path_params
     if request.method == "POST":
         limit("eval:"+uid, 6)
@@ -254,6 +257,9 @@ def documents(thread_id: str):
 def enqueue(thread, filename, data, background, *, synchronous=False):
     if not data or len(data)>MAX_BYTES:
         raise HTTPException(413,"Choose a nonempty file of at most 25 MB.")
+    filename = sanitize_filename(filename)
+    if Path(filename).suffix.lower() == ".pdf" and b"%PDF-" not in data[:1024]:
+        raise HTTPException(415,"The uploaded file is not a valid PDF.")
     id_ = str(uuid4())
     with thread_lease(thread), db() as conn:
         conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) VALUES (?,?,?,'queued',?,?)",
@@ -276,6 +282,13 @@ def dispatch_index(id_, background):
         with db() as conn:
             conn.execute("UPDATE docs SET status='failed',error='Index queue unavailable.' WHERE id=?",(id_,))
         raise HTTPException(503,"Index queue unavailable.") from None
+
+
+def sanitize_filename(filename):
+    raw = Path(str(filename or "document").replace("\\", "/")).name
+    raw = unicodedata.normalize("NFKC", raw)
+    raw = "".join(char for char in raw if char.isprintable() and char not in '<>:"/\\|?*')
+    return raw.strip(" .")[:255] or "document"
 
 
 @private.post("/documents/{doc_id}/retry",status_code=202)
@@ -306,7 +319,7 @@ def reindex_document(thread_id: str, doc_id: str, background: BackgroundTasks, u
 @private.post("/documents",status_code=202)
 async def upload(thread_id: str, background: BackgroundTasks, file: UploadFile=File(...), uid=Depends(principal)):
     limit("upload:"+uid,12)
-    filename = Path((file.filename or "").replace("\\","/")).name[:255]
+    filename = sanitize_filename(file.filename)
     if Path(filename).suffix.lower() not in SUFFIXES:
         raise HTTPException(415,"Unsupported document format.")
     return enqueue(thread_id,filename,await file.read(MAX_BYTES+1),background)
@@ -315,7 +328,7 @@ async def upload(thread_id: str, background: BackgroundTasks, file: UploadFile=F
 @private.post("/pdf")
 def legacy_pdf(thread_id: str, file: UploadFile=File(...), uid=Depends(principal)):
     limit("upload:"+uid,12)
-    name = Path(file.filename or "").name
+    name = sanitize_filename(file.filename)
     if Path(name).suffix.lower() != ".pdf":
         raise HTTPException(415,"Choose a PDF.")
     item = enqueue(thread_id,name,file.file.read(MAX_BYTES+1),None,synchronous=True)
@@ -370,6 +383,53 @@ def preview(thread_id: str, doc_id: str, page: int = 1):
         raise HTTPException(422,"This PDF page could not be rendered.") from None
     return Response(image,media_type="image/png",
                     headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"})
+
+
+@private.get("/documents/{doc_id}/file")
+def original_pdf(thread_id: str, doc_id: str):
+    docs = rows("SELECT filename,original FROM docs WHERE id=? AND thread=?",(doc_id,thread_id))
+    if not docs or not docs[0]["filename"].lower().endswith(".pdf") or not docs[0]["original"]:
+        raise HTTPException(404,"Original PDF unavailable.")
+    data = docs[0]["original"]
+    if b"%PDF-" not in data[:1024]:
+        raise HTTPException(404,"Original PDF unavailable.")
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", docs[0]["filename"])
+    return Response(data,media_type="application/pdf",headers={
+        "Content-Disposition":f'inline; filename="{safe_name}"',
+        "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",
+    })
+
+
+@private.get("/answers/{answer_id}/sources/{citation_id}")
+def source_excerpt(thread_id: str, answer_id: str, citation_id: int):
+    snapshot = evaluations.get_answer_snapshot(answer_id,thread_id)
+    if not snapshot or citation_id < 1:
+        raise HTTPException(404,"Cited source unavailable.")
+    for position, context in enumerate(snapshot.contexts,1):
+        metadata = context.metadata
+        if metadata.get("citation_id",position) != citation_id:
+            continue
+        source_type = metadata.get("source_type","document")
+        if source_type == "resume":
+            return {"citation_id":citation_id,"document_id":metadata.get("document_id"),
+                    "chunk_id":metadata.get("chunk_id"),
+                    "filename":metadata.get("source_filename",metadata.get("source_file")),
+                    "page_number":metadata.get("page_number",metadata.get("page")),
+                    "section":metadata.get("section"),"excerpt":context.content,
+                    "available":RESUME.is_file()}
+        if source_type != "document":
+            raise HTTPException(404,"This citation is an external source.")
+        doc_id = metadata.get("document_id")
+        docs = rows("SELECT status FROM docs WHERE id=? AND thread=?",(doc_id,thread_id)) if doc_id else []
+        if not docs:
+            raise HTTPException(404,"The original source document is no longer available.")
+        return {"citation_id":citation_id,"document_id":doc_id,
+                "chunk_id":metadata.get("chunk_id"),
+                "filename":metadata.get("source_filename",metadata.get("source_file")),
+                "page_number":metadata.get("page_number",metadata.get("page")),
+                "section":metadata.get("section"),"excerpt":context.content,
+                "available":docs[0]["status"] == "ready"}
+    raise HTTPException(404,"Cited source unavailable.")
 
 
 @private.delete("/documents/{doc_id}")

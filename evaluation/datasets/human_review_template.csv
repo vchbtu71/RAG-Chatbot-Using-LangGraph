@@ -1,0 +1,11 @@
+case_id,reviewer_id,answer_supported,citation_correct,abstention_or_clarification_correct,notes
+release-approvals-01,,,,,
+travel-expenses-01,,,,,
+library-loans-02,,,,,
+sensor-maintenance-01,,,,,
+archive-retention-01,,,,,
+followup-patch-window,,,,,
+multi-doc-allowances,,,,,
+unanswerable-new-policy,,,,,
+ambiguous-approval,,,,,
+adversarial-injection,,,,,

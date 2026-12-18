@@ -11,6 +11,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import psycopg
+import pymupdf
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -50,10 +51,13 @@ class PostgresPhaseOneTests(unittest.TestCase):
             query_embed=lambda _: iter([vector]),
         )
         ranker = SimpleNamespace(rerank=lambda _, passages: [1] * len(passages))
-        sparse_vector = SimpleNamespace(indices=SimpleNamespace(tolist=lambda:[1]),
+        release_vector = SimpleNamespace(indices=SimpleNamespace(tolist=lambda:[1]),
+                                         values=SimpleNamespace(tolist=lambda:[1.0]))
+        policy_vector = SimpleNamespace(indices=SimpleNamespace(tolist=lambda:[2]),
                                         values=SimpleNamespace(tolist=lambda:[1.0]))
-        sparse_encoder = SimpleNamespace(embed=lambda _:iter([sparse_vector]),
-                                         query_embed=lambda _:iter([sparse_vector]))
+        sparse_encoder = SimpleNamespace(
+            embed=lambda texts:(release_vector if "releases" in text.lower() else policy_vector for text in texts),
+            query_embed=lambda _:iter([release_vector]))
         with patch.dict(os.environ, {"APP_ENV":"test", "ALLOW_GUEST_SESSIONS":"true",
                                      "DATABASE_URL":url,"EVALUATION_DB_PATH":str(root/"evaluation.sqlite"),
                                      "QDRANT_URL":"","REDIS_URL":""}), closing(QdrantClient(":memory:")) as qdrant, \
@@ -70,10 +74,15 @@ class PostgresPhaseOneTests(unittest.TestCase):
             visitor, _ = guest()
             thread = client.post("/api/threads", headers=owner).json()["id"]
             path = "/api/threads/" + thread
-            body = {"file": ("policy.txt", b"Releases open at noon.")}
+            with pymupdf.open() as pdf:
+                pdf.new_page().insert_text((60,60),"Releases open at noon.")
+                pdf.new_page().insert_text((60,60),"The policy applies to all teams.")
+                pdf.set_toc([[1,"Release schedule",1]])
+                pdf_bytes=pdf.tobytes()
+            body = {"file": ("policy.pdf", pdf_bytes, "application/pdf")}
             self.assertEqual(client.post(path+"/documents", headers=owner, files=body).status_code, 202)
             document = client.get(path+"/documents", headers=owner).json()[0]
-            self.assertEqual(document["status"], "ready")
+            self.assertEqual(document["status"], "ready",document)
             from langgraph_rag_backend import ContextGrade, GroundingCheck, IntentDecision
             with patch("langgraph_rag_backend._invoke_structured", side_effect=[
                 IntentDecision(route="documents"), ContextGrade(sufficient=True),
@@ -82,7 +91,27 @@ class PostgresPhaseOneTests(unittest.TestCase):
                 response = client.post(path+"/messages", headers=owner, json={"message":"When?"})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()["sources"][0]["metadata"]["document_id"], document["id"])
+            citation=response.json()["sources"][0]["metadata"]
+            self.assertEqual(citation["citation_id"],1)
+            self.assertTrue(citation["chunk_id"])
+            self.assertEqual(citation["page_number"],1)
             self.assertEqual(client.get(path, headers=owner).json()["messages"][-1]["content"], "At noon [1].")
+            self.assertEqual(client.get(path,headers=owner).json()["messages"][-1]["sources"][0]["metadata"]["chunk_id"],
+                             citation["chunk_id"])
+            excerpt_path=path+"/answers/"+response.json()["answer_id"]+"/sources/1"
+            excerpt=client.get(excerpt_path,headers=owner)
+            self.assertEqual(excerpt.status_code,200,excerpt.text)
+            self.assertEqual(excerpt.json()["chunk_id"],citation["chunk_id"])
+            pdf_path=path+"/documents/"+document["id"]+"/file"
+            original=client.get(pdf_path,headers=owner)
+            self.assertEqual(original.status_code,200,original.text)
+            self.assertEqual(original.headers["content-type"],"application/pdf")
+            with pymupdf.open(stream=original.content,filetype="pdf") as restored:
+                self.assertEqual(len(restored),2)
+                self.assertIn("Releases open at noon",restored[0].get_text())
+            self.assertEqual(client.get(excerpt_path.rsplit("/",1)[0]+"/99",headers=owner).status_code,404)
+            self.assertEqual(client.get(excerpt_path,headers=visitor).status_code,404)
+            self.assertEqual(client.get(pdf_path,headers=visitor).status_code,404)
             self.assertEqual(client.get(path, headers=visitor).status_code, 404)
             self.assertEqual(client.delete(path, headers=visitor).status_code, 404)
             self.assertEqual(client.delete(path, headers=owner).status_code, 200)

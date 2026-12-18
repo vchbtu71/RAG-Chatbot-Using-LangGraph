@@ -233,6 +233,34 @@ class AdvancedRetrievalTests(unittest.TestCase):
         self.assertTrue(point.payload["chunk_id"])
         self.assertEqual(point.payload["page_number"],1)
 
+    def test_pdf_outline_sections_and_original_page_numbers_reach_qdrant(self):
+        import pymupdf
+
+        with pymupdf.open() as pdf:
+            pdf.new_page().insert_text((60,60),"Revenue was 100 million in the first year.")
+            pdf.new_page().insert_text((60,60),"Revenue was 120 million in the second year.")
+            pdf.set_toc([[1,"Annual results",1],[2,"Revenue growth",2]])
+            body=pdf.tobytes()
+        sections=document_index.pdf_page_sections(body,"annual-report.pdf")
+        self.assertEqual(sections,{1:"Annual results",2:"Annual results > Revenue growth"})
+
+        doc_id=str(uuid4())
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) "
+                         "VALUES (?,'thread','annual-report.pdf','queued',?,0)",(doc_id,body))
+        vector=SimpleNamespace(tolist=lambda:[1.0]+[0.0]*383)
+        sparse=SimpleNamespace(indices=[22],values=[0.7])
+        with patch("document_index.dense_model",return_value=SimpleNamespace(
+                passage_embed=lambda texts,**_kwargs:iter([vector for _ in texts]))), patch(
+                "document_index.sparse_model",return_value=SimpleNamespace(
+                    embed=lambda texts:iter([sparse for _ in texts]))):
+            document_index.index_document(doc_id)
+        points,_=self.qdrant.scroll(document_index.COLLECTION,with_payload=True,with_vectors=True)
+        indexed=[point.payload for point in points if point.payload.get("document_id")==doc_id]
+        self.assertEqual({item["page_number"] for item in indexed},{1,2})
+        self.assertEqual({item["section"] for item in indexed},set(sections.values()))
+        self.assertEqual(len({item["chunk_id"] for item in indexed}),len(indexed))
+
     def test_low_memory_indexing_embeds_and_persists_one_chunk_at_a_time(self):
         doc_id=str(uuid4())
         with db() as conn:

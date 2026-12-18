@@ -5,6 +5,7 @@ import EvaluationRunHistory from "./EvaluationRunHistory.jsx";
 import MetricCard from "./MetricCard.jsx";
 import RetrievedContextList from "./RetrievedContextList.jsx";
 import { Analytics } from "../../WorkspaceTools.jsx";
+import BenchmarkDashboard from "./BenchmarkDashboard.jsx";
 
 const METRIC_NAMES = ["Faithfulness", "Answer Relevancy", "Context Precision", "Context Recall", "Answer Correctness"];
 const TERMINAL = new Set(["completed", "failed"]);
@@ -21,6 +22,7 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
   const [referenceDraft, setReferenceDraft] = useState("");
+  const [view, setView] = useState("answer");
   const activeRun = runs.find((run) => run.evaluation_id === selectedId) || null;
   const didStart = useRef("");
 
@@ -118,9 +120,13 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
         <div className="evaluation-panel-title"><span><Activity size={17} /></span><div><strong>Answer evaluation</strong><small>Answer {answer.answer_id.slice(0, 8)}</small></div></div>
         <button type="button" className="evaluation-close" onClick={onClose} aria-label="Close evaluation panel"><X size={18} /></button>
       </header>
+      <nav className="evaluation-tabs" aria-label="Evaluation views">
+        <button type="button" className={view === "answer" ? "active" : ""} onClick={() => setView("answer")}>Answer metrics</button>
+        <button type="button" className={view === "benchmark" ? "active" : ""} onClick={() => setView("benchmark")}>Benchmark</button>
+      </nav>
       <div className="evaluation-panel-scroll">
         {error && <div className="evaluation-error" role="alert">{error}</div>}
-        {loading ? <div className="evaluation-loading"><span className="spin"><Activity size={18} /></span>Loading saved evaluation data…</div> : (
+        {view === "benchmark" ? <BenchmarkDashboard /> : loading ? <div className="evaluation-loading"><span className="spin"><Activity size={18} /></span>Loading saved evaluation data…</div> : (
           <>
             <section className="evaluation-summary">
               <div><span className={`evaluation-status status-${activeRun?.status || "pending"}`}>{statusLabel(activeRun?.status)}</span><small>{activeRun ? new Date(activeRun.updated_at || activeRun.created_at).toLocaleString() : "No evaluation run selected"}</small></div>

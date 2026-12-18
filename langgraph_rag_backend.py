@@ -100,6 +100,20 @@ class GroundingCheck(BaseModel):
     reason: str = Field(default="", max_length=1000)
 
 
+class CitedAnswer(BaseModel):
+    """Answer text and its explicit references to the supplied evidence IDs."""
+
+    answer: str = Field(min_length=1, max_length=20000)
+    citation_ids: list[int] = Field(default_factory=list, max_length=40)
+
+    @field_validator("citation_ids")
+    @classmethod
+    def positive_unique_ids(cls, value: list[int]) -> list[int]:
+        if any(item < 1 for item in value) or len(value) != len(set(value)):
+            raise ValueError("Citation IDs must be positive and unique.")
+        return value
+
+
 class WebSearchArgs(BaseModel):
     query: str = Field(min_length=2, max_length=500)
 
@@ -149,6 +163,7 @@ class ChatState(TypedDict, total=False):
     context_relevance: str
     generated_answer: str
     citation_ids: list[int]
+    citation_structure_valid: bool
     grounding_valid: bool
     retrieval_retry_count: int
     generation_retry_count: int
@@ -204,13 +219,15 @@ def _invoke_structured(config: RunnableConfig, schema: type[BaseModel], instruct
     return response if isinstance(response, schema) else schema.model_validate(response)
 
 
-def ask(config: RunnableConfig, instruction: str, payload: dict[str, Any]) -> str:
-    response = client(config).invoke(
+def ask(config: RunnableConfig, instruction: str, payload: dict[str, Any]) -> CitedAnswer:
+    response = client(config).with_structured_output(
+        CitedAnswer, method="json_schema", timeout=_provider_timeout(config, 60), reasoning_effort="low"
+    ).invoke(
         [SystemMessage(content=STYLE + " " + instruction),
          HumanMessage(content=json.dumps(payload, ensure_ascii=False, default=str))],
-        config=config, timeout=_provider_timeout(config, 60), reasoning_effort="low",
+        config=config,
     )
-    return response.text.strip()
+    return response if isinstance(response, CitedAnswer) else CitedAnswer.model_validate(response)
 
 
 def history(state: ChatState) -> list[dict[str, str]]:
@@ -524,23 +541,34 @@ def execute_stock_lookup(state: ChatState, config: RunnableConfig) -> dict[str, 
 def _source_documents(state: ChatState) -> list[dict[str, Any]]:
     route = state.get("selected_route")
     if route in {"documents", "resume"}:
-        return state.get("reranked_documents", [])
-    if route == "web":
+        sources = state.get("reranked_documents", [])
+    elif route == "web":
         result = next((item for item in state.get("tool_execution_results", []) if item.get("tool") == "web"), {})
-        return [{"content": item["content"], "metadata": {
+        sources = [{"content": item["content"], "metadata": {
             "document_id": "web:" + str(index), "chunk_id": "web:" + str(index),
             "source_file": item["title"], "source_filename": item["title"],
             "source_url": item["url"], "source_type": "web", "page": 1, "page_number": 1,
         }} for index, item in enumerate(result.get("data") or [], 1)]
-    if route == "stock":
+    elif route == "stock":
         result = next((item for item in state.get("tool_execution_results", []) if item.get("tool") == "stock"), {})
         if result.get("ok"):
-            return [{"content": json.dumps(result["data"], ensure_ascii=False), "metadata": {
+            sources = [{"content": json.dumps(result["data"], ensure_ascii=False), "metadata": {
                 "document_id": "stock:" + result["data"]["symbol"], "chunk_id": "stock:" + result["data"]["symbol"],
                 "source_file": "Alpha Vantage", "source_filename": "Alpha Vantage",
                 "source_url": "https://www.alphavantage.co/", "source_type": "web", "page": 1, "page_number": 1,
             }}]
-    return []
+        else:
+            sources = []
+    else:
+        sources = []
+    numbered_sources = []
+    for citation_id, source in enumerate(sources, 1):
+        item = {"content":source["content"],"metadata":dict(source.get("metadata",{}))}
+        metadata = item["metadata"]
+        metadata["citation_id"] = citation_id
+        metadata.setdefault("source_type", "resume" if metadata.get("resume") else "document")
+        numbered_sources.append(item)
+    return numbered_sources
 
 
 def _tool_summary(state: ChatState) -> dict[str, Any] | None:
@@ -571,6 +599,7 @@ def generate_answer(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
     route = state.get("selected_route")
     contexts = _source_documents(state)
     result = _tool_summary(state)
+    structured_ids = None
     if route == "clarification":
         answer = state.get("clarification_question") or "Which subject or document do you mean?"
     elif route == "calculator" and result:
@@ -622,7 +651,13 @@ def generate_answer(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
                         progress(config, "token", chunk.text)
                 answer = "".join(pieces).strip()
             else:
-                answer = ask(config, instructions, payload)
+                draft = ask(config, instructions + " Return a structured answer and the unique citation IDs used in its inline [n] markers.", payload)
+                if isinstance(draft, CitedAnswer):
+                    answer = draft.answer.strip()
+                    structured_ids = set(draft.citation_ids)
+                else:  # Compatibility for injected model doubles and older caller adapters.
+                    answer = str(draft).strip()
+                    structured_ids = None
         except RateLimitError:
             raise
         except Exception as exc:
@@ -634,7 +669,10 @@ def generate_answer(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
                     "error_status": "generation_failed"}
     answer = re.sub(r"【\s*([0-9]+)\s*】|［\s*([0-9]+)\s*］",
                     lambda match: f"[{match[1] or match[2]}]", answer)
-    return {"generated_answer": answer, "citation_ids": _citation_ids(answer), "error_status": ""}
+    inline_ids = set(_citation_ids(answer))
+    citations_match = structured_ids is None or inline_ids == structured_ids
+    return {"generated_answer": answer, "citation_ids": sorted(inline_ids),
+            "citation_structure_valid": citations_match, "error_status": ""}
 
 
 def verify_grounding(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
@@ -663,7 +701,8 @@ def verify_grounding(state: ChatState, config: RunnableConfig) -> dict[str, Any]
         valid = bool(sources and citations == [1] and answer == _quote_text(tool["data"]))
     else:
         valid = False
-        if answer and citations and set(citations) <= set(range(1, len(sources) + 1)):
+        if (answer and citations and state.get("citation_structure_valid", True)
+                and set(citations) <= set(range(1, len(sources) + 1))):
             try:
                 decision = _invoke_structured(
                     config, GroundingCheck,

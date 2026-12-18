@@ -222,6 +222,23 @@ class EvaluationRouteTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 404)
 
+    def test_benchmark_summary_and_csv_export_are_served_from_fixed_report_path(self) -> None:
+        report = Path(self.tempdir.name) / "latest.json"
+        report.write_text('{"run_id":"local-run","summary":{}}', encoding="utf-8")
+        report.with_suffix(".csv").write_text("pipeline,case_id\ndense,sample\n", encoding="utf-8")
+        with patch("evaluation.routes._REPORT", report):
+            summary = self.client.get("/api/evaluation/benchmarks/latest")
+            exported = self.client.get("/api/evaluation/benchmarks/export.csv")
+        self.assertEqual(summary.status_code, 200)
+        self.assertEqual(summary.json()["run_id"], "local-run")
+        self.assertEqual(exported.status_code, 200)
+        self.assertIn("dense,sample", exported.text)
+
+    def test_benchmark_dashboard_reports_missing_run_without_fake_data(self) -> None:
+        with patch("evaluation.routes._REPORT", Path(self.tempdir.name) / "missing.json"):
+            response = self.client.get("/api/evaluation/benchmarks/latest")
+        self.assertEqual(response.status_code, 404)
+
     def test_invalid_conversation_id_returns_404(self) -> None:
         response = self.client.post(
             "/api/evaluation/run",
