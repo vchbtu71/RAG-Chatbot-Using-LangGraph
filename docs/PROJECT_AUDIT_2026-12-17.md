@@ -2,6 +2,8 @@
 
 Audit date: 2026-12-17. This is a read-only application audit of the current local working tree. It supersedes stale baseline details in the earlier `IMPLEMENTATION_PLAN.md` where they conflict with source code. No application code was changed for this audit. The working tree already contains uncommitted changes, including the requested Google OAuth removal; the checked commit is `08203c2` on `main`.
 
+Post-audit update (2026-12-19): the no-GitHub-Actions requirement is now applied by deleting `.github/workflows/ci.yml`. Tests and native Render/Vercel releases are performed manually. Other statements below describe the 2026-12-17 audit snapshot and may predate subsequent implementation.
+
 ## Scope and evidence
 
 Inspected repository files, dependency manifests and lockfile, API and workspace implementation, LangGraph nodes and tools, ingestion and retrieval, evaluation, frontend integration, native deployment configuration, Git history/status, and tests. The local runtime is Python 3.12.13, Node 24.11.1, FastAPI 0.165.0, LangGraph 1.2.11, LangChain Core 1.9.1, LangChain Groq 1.1.3, qdrant-client 1.20.0, FastEmbed 0.9.1, RAGAS 0.4.4, LangSmith 0.16.9, psycopg 3.3.10, Redis 8.2.1, Celery 5.7.0, PyMuPDF 2.2, python-docx 1.2.0 and openpyxl 3.1.5. `pytest` is not declared or installed in the checked environment. Verify installed APIs again before upgrading any package.
@@ -21,7 +23,7 @@ The local baseline and working tree are not the same: `git status` shows changes
 | Tests | `tests/`, `frontend/tests/` | Python tests are `unittest.TestCase`; browser client tests use Node's built-in test runner. A disposable PostgreSQL integration test is skipped unless configured. |
 | Documentation | `README.md`, `docs/`, `evaluation/README.md` | Setup, deployment, RAG evaluation and earlier roadmap. Interview guide is not present. |
 
-There is no Docker/Kubernetes deployment configuration. `.github/workflows/ci.yml` does exist and runs tests/build on push and pull request. That workflow conflicts with the explicit no-GitHub-Actions constraint and should be removed when implementation begins. Render/Vercel deployments remain native; use documented manual deploy and verification steps.
+There is no Docker/Kubernetes deployment configuration. At audit time, `.github/workflows/ci.yml` ran tests/build on push and pull request; it has since been removed to meet the no-GitHub-Actions constraint. Render/Vercel deployments remain native; use documented manual deploy and verification steps.
 
 ## Current architecture
 
