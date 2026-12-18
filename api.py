@@ -31,7 +31,8 @@ from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel, Field
 from psycopg.errors import UniqueViolation
 
-from document_index import DENSE, MAX_BYTES, SUFFIXES, VECTOR_VERSION, index_document, remove_vectors
+from document_index import (DENSE, MAX_BYTES, SUFFIXES, VECTOR_VERSION, index_document,
+                            recover_interrupted_indexes, remove_vectors)
 from evaluation import persistence as evaluations
 from evaluation.routes import router as evaluation_router
 from evaluation.schemas import RetrievedContext
@@ -47,6 +48,9 @@ DIST = Path(__file__).parent / "frontend/dist"
 @asynccontextmanager
 async def lifespan(app):
     initialize()
+    recovered = recover_interrupted_indexes()
+    if recovered:
+        LOG.warning("Marked %s interrupted document indexing task(s) retryable.", recovered)
     yield
 
 

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -12,7 +12,7 @@ from qdrant_client import QdrantClient, models
 import document_index
 from document_index import reciprocal_rank_fusion, search
 from langgraph_rag_backend import QueryRewrite, rewrite_query
-from workspace import db, initialize
+from workspace import db, initialize, rows
 
 
 class VectorConfigurationTests(unittest.TestCase):
@@ -216,6 +216,39 @@ class AdvancedRetrievalTests(unittest.TestCase):
         self.assertEqual(point.payload["source_filename"],"upload.txt")
         self.assertTrue(point.payload["chunk_id"])
         self.assertEqual(point.payload["page_number"],1)
+
+    def test_low_memory_indexing_embeds_and_persists_one_chunk_at_a_time(self):
+        doc_id=str(uuid4())
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) VALUES (?,'thread',?,'queued',?,0)",
+                         (doc_id,"upload.txt",("chunk text "*300).encode()))
+        vector=SimpleNamespace(tolist=lambda:[1.0]+[0.0]*383)
+        sparse=SimpleNamespace(indices=[22],values=[0.7])
+        embed=Mock(side_effect=lambda _texts,**_kwargs:iter([vector]))
+        sparse_embed=Mock(side_effect=lambda texts:iter([sparse for _ in texts]))
+        with patch.dict(os.environ,{"EMBEDDING_LOW_MEMORY":"true"}), patch(
+            "document_index.dense_model",return_value=SimpleNamespace(passage_embed=embed)
+        ), patch("document_index.sparse_model",return_value=SimpleNamespace(embed=sparse_embed)):
+            document_index.index_document(doc_id)
+        self.assertGreater(embed.call_count,1)
+        self.assertTrue(all(call.kwargs.get("batch_size")==1 for call in embed.call_args_list))
+        with db() as conn:
+            record=conn.execute("SELECT status,chunks FROM docs WHERE id=?",(doc_id,)).fetchone()
+            passages=conn.execute("SELECT COUNT(*) AS count FROM passages WHERE doc=?",(doc_id,)).fetchone()["count"]
+        self.assertEqual(record["status"],"ready")
+        self.assertEqual(record["chunks"],passages)
+
+    def test_startup_marks_abandoned_in_process_indexes_retryable(self):
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) VALUES ('stale-a','thread','a.txt','indexing',?,0)",(b"a",))
+            conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) VALUES ('stale-b','thread','b.txt','queued',?,0)",(b"b",))
+        with patch.dict(os.environ,{"REDIS_URL":""}):
+            self.assertEqual(document_index.recover_interrupted_indexes(),2)
+        statuses={row["id"]:row["status"] for row in rows(
+            "SELECT id,status FROM docs WHERE id IN ('stale-a','stale-b')")}
+        self.assertEqual(statuses,{"stale-a":"failed","stale-b":"failed"})
+        with patch.dict(os.environ,{"REDIS_URL":"redis://worker.example"}):
+            self.assertEqual(document_index.recover_interrupted_indexes(),0)
 
     def test_followup_query_uses_structured_rewrite_and_standalone_question_skips_it(self):
         state={"messages":[HumanMessage(content="Compare Acme and Beta revenue."),

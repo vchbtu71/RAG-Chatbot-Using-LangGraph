@@ -1,5 +1,6 @@
 """Document ingestion and retrieval. Only ready documents enter either search branch."""
 import csv
+import gc
 import hashlib
 import io
 import json
@@ -46,7 +47,8 @@ _dense_inference_lock = Lock()
 def ocr(image):
     if not shutil.which("tesseract"):
         raise ValueError("OCR needs the Tesseract executable on the worker.")
-    if image.width * image.height > 30_000_000:
+    max_pixels = 3_000_000 if low_memory_embedding() else 30_000_000
+    if image.width * image.height > max_pixels:
         raise ValueError("Image exceeds the OCR pixel limit.")
     stream = io.BytesIO()
     image.convert("RGB").save(stream, format="PNG")
@@ -70,7 +72,8 @@ def parse(data, filename):
             for page in pdf:
                 body = page.get_text(sort=True).strip()
                 if not body:
-                    if page.rect.width * page.rect.height * 4 > 30_000_000:
+                    max_pixels = 3_000_000 if low_memory_embedding() else 30_000_000
+                    if page.rect.width * page.rect.height * 4 > max_pixels:
                         raise ValueError("PDF page exceeds the OCR pixel limit.")
                     pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
                     body = ocr(Image.open(io.BytesIO(pix.tobytes("png"))))
@@ -138,6 +141,17 @@ def prefetch_dense_model():
     _load_dense_model(lazy_load=True)
 
 
+def release_dense_model():
+    """Drop cached ONNX sessions after low-memory work so they do not stay resident."""
+    if not low_memory_embedding():
+        return
+    with _dense_inference_lock:
+        clear_cache = getattr(dense_model, "cache_clear", None)
+        if clear_cache:
+            clear_cache()
+    gc.collect()
+
+
 def embed_passages(texts):
     if not low_memory_embedding():
         return list(dense_model().passage_embed(texts))
@@ -149,8 +163,12 @@ def embed_passages(texts):
 def embed_query(text):
     if not low_memory_embedding():
         return next(iter(dense_model().query_embed(text))).tolist()
-    with _dense_inference_lock:
-        return next(iter(dense_model().query_embed(text, batch_size=1))).tolist()
+    try:
+        with _dense_inference_lock:
+            result = next(iter(dense_model().query_embed(text, batch_size=1))).tolist()
+    finally:
+        release_dense_model()
+    return result
 
 
 @lru_cache(maxsize=1)
@@ -283,48 +301,82 @@ def index_document(doc_id):
     if not row:
         return
     thread, filename, data, started = (row[name] for name in ("thread","filename","original","created"))
+    user_id = None
     try:
         user_id = thread_owner(thread)
         if not user_id:
             raise ValueError("Document has no verified owner.")
+        # Clear leftovers from an earlier interrupted attempt before reindexing.
+        remove_vectors(user_id, thread, doc_id)
+        with db() as conn:
+            conn.execute("DELETE FROM passages WHERE doc=?", (doc_id,))
         splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=160)
-        chunks = []
-        total = 0
-        for total, body in enumerate(parse(data, filename), 1):
-            chunks.extend(splitter.split_documents([Document(page_content=body, metadata={"page":total})]))
-            if len(chunks) > 10000:
-                raise ValueError("Document exceeds 10,000 chunks.")
-        if not chunks:
-            raise ValueError("No readable text was found.")
         client = ensure_collection()
-        for start in range(0, len(chunks), 64):
-            batch = chunks[start:start+64]
-            embeddings = embed_passages([chunk.page_content for chunk in batch])
-            sparse_embeddings = sparse_model().embed([chunk.page_content for chunk in batch])
+        batch_limit = 1 if low_memory_embedding() else 64
+        batch = []
+        total_pages = 0
+        total_chunks = 0
+
+        def upsert_batch(items, offset):
+            embeddings = embed_passages([chunk.page_content for _, chunk in items])
+            sparse_embeddings = sparse_model().embed([chunk.page_content for _, chunk in items])
             points = [
-                models.PointStruct(id=str(uuid5(UUID(doc_id), str(start+i))),
+                models.PointStruct(id=str(uuid5(UUID(doc_id), str(offset+i))),
                     vector={"dense":values_list(vec),"sparse":models.SparseVector(
                         indices=values_list(sparse.indices),values=values_list(sparse.values))},
                     payload={"user_id":user_id,"thread_id":thread,"document_id":doc_id,
-                             "chunk_id":str(uuid5(UUID(doc_id),str(start+i))),
+                             "chunk_id":str(uuid5(UUID(doc_id),str(offset+i))),
                              "page":chunk.metadata["page"],"page_number":chunk.metadata["page"],
                              "body":chunk.page_content,"filename":filename,"source_filename":filename,
                              "vector_version":VECTOR_VERSION,"embedding_model":DENSE})
-                for i,(chunk,vec,sparse) in enumerate(zip(batch,embeddings,sparse_embeddings,strict=True))]
+                for i,((_,chunk),vec,sparse) in enumerate(zip(items,embeddings,sparse_embeddings,strict=True))]
             client.upsert(COLLECTION, points, wait=True)
-        with db() as conn:
-            updated = conn.execute("""UPDATE docs SET status='ready',pages=?,chunks=?,vector_version=?,embedding_model=?
-                WHERE id=? AND status='indexing' AND created=?""",
-                (total,len(chunks),VECTOR_VERSION,DENSE,doc_id,started)).rowcount
-            if updated:
-                conn.execute("DELETE FROM passages WHERE doc=?",(doc_id,))
+            with db() as conn:
                 conn.executemany("INSERT INTO passages(body,doc,thread,page) VALUES (?,?,?,?)",
-                                 [(c.page_content, doc_id, thread, c.metadata["page"]) for c in chunks])
+                                 [(chunk.page_content,doc_id,thread,page) for page,chunk in items])
+
+        for total_pages, body in enumerate(parse(data, filename), 1):
+            page_document = Document(page_content=body, metadata={"page":total_pages})
+            for chunk in splitter.split_documents([page_document]):
+                total_chunks += 1
+                if total_chunks > 10000:
+                    raise ValueError("Document exceeds 10,000 chunks.")
+                batch.append((total_pages, chunk))
+                if len(batch) >= batch_limit:
+                    upsert_batch(batch, total_chunks-len(batch))
+                    batch.clear()
+        if batch:
+            upsert_batch(batch, total_chunks-len(batch))
+        if not total_chunks:
+            raise ValueError("No readable text was found.")
+        with db() as conn:
+            conn.execute("""UPDATE docs SET status='ready',pages=?,chunks=?,vector_version=?,embedding_model=?
+                WHERE id=? AND status='indexing' AND created=?""",
+                (total_pages,total_chunks,VECTOR_VERSION,DENSE,doc_id,started))
     except Exception as exc:
         LOG.warning("Document indexing failed (%s)", type(exc).__name__)
+        if user_id:
+            try:
+                remove_vectors(user_id, thread, doc_id)
+            except Exception as cleanup_exc:
+                LOG.warning("Partial vector cleanup failed (%s)", type(cleanup_exc).__name__)
         with db() as conn:
+            conn.execute("DELETE FROM passages WHERE doc=?", (doc_id,))
             conn.execute("UPDATE docs SET status='failed',error=? WHERE id=? AND status='indexing' AND created=?",
                          (str(exc)[:240] if isinstance(exc, ValueError) else "Indexing failed. Check the worker, model cache and vector database.",doc_id,started))
+    finally:
+        release_dense_model()
+
+
+def recover_interrupted_indexes():
+    """Mark in-process indexing tasks as retryable after a web-worker restart."""
+    if os.getenv("REDIS_URL"):
+        return 0
+    with db() as conn:
+        changed = conn.execute("""UPDATE docs SET status='failed',
+            error='Indexing was interrupted by a server restart. Retry this document.'
+            WHERE status IN ('queued','indexing')""").rowcount
+    return changed
 
 
 def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
