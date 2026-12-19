@@ -790,7 +790,12 @@ def _instrument(fn):
                                        "error_type": type(exc).__name__})
             raise
         progress(config, "node", {"node": fn.__name__, "status": "completed",
-                                   "duration_ms": round((time.monotonic() - started) * 1000, 2)})
+                                   "duration_ms": round((time.monotonic() - started) * 1000, 2),
+                                   "selected_route": result.get("selected_route", state.get("selected_route")),
+                                   "retrieval_retry_count": result.get("retrieval_retry_count", state.get("retrieval_retry_count", 0)),
+                                   "generation_retry_count": result.get("generation_retry_count", state.get("generation_retry_count", 0)),
+                                   "retrieved_chunks": len(result.get("retrieved_documents", result.get("evidence", []))),
+                                   "failed": bool(result.get("error_status"))})
         return result
     execute.__name__ = fn.__name__
     return execute

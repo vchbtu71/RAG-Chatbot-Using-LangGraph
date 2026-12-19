@@ -42,6 +42,9 @@ from langgraph_rag_backend import MODELS, RESUME, agent_config, chatbot
 from workspace import (check_owner, db, doc_list, initialize, limit, own_thread, password_hash,
                        principal, revoke_session, rows, thread_lease, token, thread_owner)
 
+from observability import ExecutionTrace, operational
+from langsmith import tracing_context
+
 LOG = logging.getLogger(__name__)
 DIST = Path(__file__).parent / "frontend/dist"
 
@@ -63,6 +66,7 @@ if os.getenv("APP_ENV") == "production" and any(not origin.startswith("https://"
     raise RuntimeError("Production CORS origins must use HTTPS.")
 app.add_middleware(CORSMiddleware, allow_origins=origins,
                    allow_headers=["Authorization","Content-Type","Accept"],
+                   expose_headers=["X-Request-ID"],
                    allow_methods=["GET","POST","PUT","DELETE"])
 
 
@@ -75,7 +79,11 @@ async def validation_error(request: Request, exc: RequestValidationError):
 
 @app.middleware("http")
 async def private_cache_control(request: Request, call_next):
+    request.state.request_id = str(uuid4())
+    started = time.perf_counter()
     response = await call_next(request)
+    response.headers["X-Request-ID"] = request.state.request_id
+    operational("http_request", request_id=request.state.request_id, duration_ms=round((time.perf_counter()-started)*1000))
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -442,23 +450,31 @@ def delete_document(thread_id: str, doc_id: str):
     return {"deleted":True}
 
 
-def run_turn(uid, thread, body, listener):
+def run_turn(uid, thread, body, listener, request_id=None):
     with thread_lease(thread):
         check_owner(uid, thread)
         started = time.perf_counter()
         meter = UsageMetadataCallbackHandler()
         trace = []
+        observer = ExecutionTrace(request_id or str(uuid4()), thread)
         def traced_listener(kind, value):
             if kind == "node" and isinstance(value, dict):
                 trace.append(value.copy())
+                observer.node(value)
             listener(kind, value)
         settings = agent_config()
         config = {"configurable":{"thread_id":thread,"user_id":uid,"model":body.model,
                                   "listener":traced_listener,
                                   "deadline":time.monotonic()+settings["timeout_seconds"]},
-                  "callbacks":[meter],"run_name":"ContextIQ adaptive RAG","tags":["contextiq"],
+                  "callbacks":[meter, observer],"run_id":observer.run_id,"run_name":"ContextIQ adaptive RAG","tags":["contextiq"],
                   "recursion_limit":20+12*(settings["max_retrieval_retries"]+settings["max_generation_retries"])}
-        result = chatbot().invoke({"messages":[HumanMessage(content=body.message.strip())]},config)
+        try:
+            # Disable automatic content-bearing tracing; the safe callback exports metadata only.
+            with tracing_context(enabled=False):
+                result = chatbot().invoke({"messages":[HumanMessage(content=body.message.strip())]},config)
+        except BaseException:
+            observer.finish()
+            raise
         answer = result["messages"][-1]
         contexts = [RetrievedContext(**e) for e in result.get("evidence",[])]
         evaluations.save_answer_snapshot(answer_id=answer.id,conversation_id=thread,question=body.message,
@@ -469,13 +485,15 @@ def run_turn(uid, thread, body, listener):
         out = sum(m["output_tokens"] for m in counts) if counts else None
         rates = model_prices().get(body.model)
         cost = (inp*rates[0]+out*rates[1])/1e6 if rates and counts else None
+        observer.finish(result, model=body.model, input_tokens=inp, output_tokens=out, cost_usd=cost)
+        evaluations.save_generation_trace(answer.id, thread, observer.run_id)
         with db() as conn:
             conn.execute("""INSERT INTO usage(answer,thread,model,latency,inputs,outputs,cost,retrieved)
                          VALUES (?,?,?,?,?,?,?,?)""",(answer.id,thread,body.model,latency,inp,out,cost,len(contexts)))
             conn.execute("UPDATE threads SET title=? WHERE id=? AND title='New chat'",(body.message.strip()[:48],thread))
         return {"answer":answer.text,"answer_id":answer.id,"sources":[c.model_dump() for c in contexts],
                 "evaluation_available":bool(contexts),"latency_ms":latency,"input_tokens":inp,
-                "output_tokens":out,"cost_usd":cost,"node_trace":trace}
+                "output_tokens":out,"cost_usd":cost,"node_trace":trace,"generation_trace_id":observer.run_id}
 
 
 def model_prices():
@@ -494,7 +512,7 @@ def send(thread_id: str, body: ChatRequest, request: Request, uid=Depends(princi
         raise HTTPException(422,"Enter a message and select a supported model.")
     if "application/x-ndjson" not in request.headers.get("accept",""):
         try:
-            return run_turn(uid,thread_id,body,lambda *_:None)
+            return run_turn(uid,thread_id,body,lambda *_:None,request.state.request_id)
         except HTTPException:
             raise
         except TimeoutError:
@@ -509,7 +527,7 @@ def send(thread_id: str, body: ChatRequest, request: Request, uid=Depends(princi
         events.put(json.dumps({"type":kind,"value":value})+"\n")
     def produce():
         try:
-            emit("answer",run_turn(uid,thread_id,body,emit))
+            emit("answer",run_turn(uid,thread_id,body,emit,request.state.request_id))
         except TimeoutError:
             emit("error","Chat timed out. Please try again.")
         except RateLimitError:

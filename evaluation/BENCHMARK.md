@@ -8,7 +8,7 @@
 
 ## Run it
 
-The runner creates an isolated temporary workspace and local Qdrant corpus. It does not read or write production Qdrant, the user's documents, or chat history. The default run compares A dense baseline, B dense+sparse RRF, and C hybrid plus reranking over the same dataset and model/index configuration. It writes JSON and CSV to `evaluation/reports/latest.json` and `latest.csv`; the authenticated evaluation panel reads those files for the comparison dashboard.
+The runner creates an isolated temporary workspace and local Qdrant corpus. Workspace-dependent modules are imported only after the temporary path is set, so it does not read or write production Qdrant, the user's documents, local app workspace, or chat history. The default run compares A dense baseline, B dense+sparse RRF, and C hybrid plus reranking over the same dataset and model/index configuration. It writes JSON and CSV to `evaluation/reports/latest.json` and `latest.csv`; the authenticated evaluation panel reads those files for the comparison dashboard.
 
 ```powershell
 .\.venv\Scripts\python.exe -m evaluation.benchmark --limit 250 --baseline-repeats 2
@@ -33,6 +33,8 @@ For quota-limited providers, run a small explicit slice and choose the judged ar
 $env:RAGAS_GROQ_MODEL = "openai/gpt-oss-20b" # evaluator only; answer generation remains 120B
 .\.venv\Scripts\python.exe -u -m evaluation.benchmark --offset 0 --limit 1 --agentic --ragas --ragas-arms adaptive_agentic --output .data/agentic-sample.json
 ```
+
+`--agentic-model openai/gpt-oss-20b` can select the smaller generation model for adaptive arm D when the larger model's quota is unavailable. The selected D model is stored separately as `agentic_generation_model`; A/B/C generation still uses the configured primary model. Results from D with a different model must be reported separately and are not a controlled same-model comparison. API errors and failed routes remain recorded as failures; they are not replaced with synthetic successful answers.
 
 The generation and judge modes make external API requests and may incur provider charges. They are opt-in. They capture the exact per-arm contexts in `AnswerSnapshot` before RAGAS scoring; RAGAS evaluation does not re-run retrieval. Per-metric failures/unavailable results are retained explicitly. Price estimates remain null unless `MODEL_PRICES_JSON` contains the configured model's input/output price per million tokens.
 

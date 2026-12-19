@@ -86,6 +86,10 @@ def _metric_inputs(
     raise ValueError(f"Unsupported RAGAS metric: {key}")
 
 
+from observability import private_evaluation
+
+
+@private_evaluation
 async def evaluate_answer(
     answer_id: str,
     conversation_id: str,
@@ -211,6 +215,15 @@ async def evaluate_answer(
     )
 
     save_evaluation_result(evaluation_result)
+    from evaluation.persistence import generation_trace
+    from observability import export, opaque
+    trace_id = generation_trace(answer_id, conversation_id)
+    if trace_id:
+        for metric in evaluation_result.metrics:
+            if metric.status == "completed" and metric.score is not None:
+                export("create_feedback", run_id=trace_id, key=metric.metric_name, score=metric.score,
+                       source_info={"evaluation_ref": opaque(evaluation_result.evaluation_id)})
+
     return evaluation_result
 
 

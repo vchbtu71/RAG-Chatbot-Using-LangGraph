@@ -82,6 +82,7 @@ function App() {
   const [profile, setProfile] = useState(null);
   const [model, setModel] = useState("");
   const [activity, setActivity] = useState("");
+  const [agentEvents, setAgentEvents] = useState([]);
   const [partial, setPartial] = useState("");
   const [loading, setLoading] = useState(true);
   const navigation = useRef(0);
@@ -236,7 +237,7 @@ function App() {
   async function sendMessage(text = draft) {
     const prompt = text.trim();
     if (!prompt || locked || pending) return;
-    setError(""); setDraft(""); setBusy(true); setPartial(""); setActivity("Starting");
+    setError(""); setDraft(""); setBusy(true); setPartial(""); setActivity("Starting"); setAgentEvents([]);
     try {
       const id = await ensureThread();
       setMessages([...messages,{role:"user",content:prompt}]);
@@ -244,6 +245,7 @@ function App() {
         if (event.type === "token") setPartial(s=>s+event.value);
         if (event.type === "reset_tokens") setPartial("");
         if (event.type === "activity") setActivity(event.value);
+        if (event.type === "node") setAgentEvents(list => [...list.slice(-99), event.value]);
         if (event.type === "node") setActivity(`${String(event.value?.node || "Agent step").replaceAll("_", " ")} · ${event.value?.status || "running"}`);
       });
       setMessages(list=>[...list,{...result,role:"assistant",content:result.answer}]);
@@ -454,7 +456,7 @@ function App() {
               {busy && (
                 <article className="message-row assistant">
                   <div className="message-avatar assistant-avatar"><Sparkles size={15} /></div>
-                  <div className="message-body"><div className="message-author">ContextIQ</div>{partial && <div className="message-content">{partial}</div>}<div className="thinking" role="status"><span /><span /><span /><em>{activity}</em></div></div>
+                  <div className="message-body"><div className="message-author">ContextIQ</div>{partial && <div className="message-content">{partial}</div>}{agentEvents.length > 0 && <details><summary>Agent activity</summary>{agentEvents.map((event, index) => <div key={index}>{String(event.node).replaceAll("_", " ")} · {event.status}{event.duration_ms != null ? ` · ${event.duration_ms} ms` : ""}</div>)}</details>}<div className="thinking" role="status"><span /><span /><span /><em>{activity}</em></div></div>
                 </article>
               )}
               <div ref={bottomRef} />

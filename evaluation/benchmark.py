@@ -21,6 +21,8 @@ def main():
     parser.add_argument("--judge-timeout-seconds",type=int,choices=range(10,601),default=120,
                         help="Maximum wall time for one answer's generation and RAGAS judging.")
     parser.add_argument("--agentic",action="store_true",help="Run the real adaptive LangGraph arm D (requires model credentials and incurs API usage).")
+    parser.add_argument("--agentic-model",choices=("openai/gpt-oss-120b","openai/gpt-oss-20b"),default="openai/gpt-oss-120b",
+                        help="Model used only for adaptive arm D; recorded separately in the report.")
     parser.add_argument("--baseline-repeats",type=int,choices=range(1,11),default=1,
                         help="Repeat dense baseline retrieval to measure natural retrieval-score variation.")
     parser.add_argument("--limit",type=int,choices=range(1,251),default=250,metavar="1–250")
@@ -50,6 +52,12 @@ def main():
                           CHECKPOINT_DB=str(Path(temp)/"graph.db"),EVALUATION_DB_PATH=str(Path(temp)/"eval.db"),
                           RETRIEVAL_DENSE_MODEL=args.embedding_model,
                           RETRIEVAL_RERANKER_MODEL=args.reranker_model)
+        # Import modules that cache workspace paths only after the isolated
+        # temporary directory is configured. Otherwise benchmark fixtures can
+        # accidentally target the developer's normal local workspace.
+        import langgraph_rag_backend as graph_backend
+        if args.agentic_model not in graph_backend.MODELS:
+            graph_backend.MODELS = (*graph_backend.MODELS,args.agentic_model)
         from workspace import db,initialize
         from document_index import ensure_collection,index_document,search,vectors,sparse_model,HashedBM25Sparse
         initialize()
@@ -124,7 +132,7 @@ def main():
                             report["_inputs"] = (item,hits)
                     records.append(report)
                 if args.agentic:
-                    d_record=run_agentic(thread,item)
+                    d_record=run_agentic(thread,item,model_name=args.agentic_model)
                     if args.ragas and "adaptive_agentic" in args.ragas_arms and d_record.get("answer"):
                         d_record["_agentic_inputs"]=(item,d_record.get("contexts",[]))
                     records.append(d_record)
@@ -233,6 +241,7 @@ def main():
                 "rrf_k":60,"candidate_k":20,"final_k":5,
                 "reranker":args.reranker_model,
                 "generation_model":MODELS[0],
+                "agentic_generation_model":args.agentic_model if args.agentic else None,
                 "judge_model":os.getenv("RAGAS_GROQ_MODEL","openai/gpt-oss-120b"),
                 "judge_embedding_model":os.getenv("RAGAS_EMBEDDING_MODEL","sentence-transformers/all-MiniLM-L6-v2"),
                 "retrieval_config_version":"hybrid-v1",
@@ -292,7 +301,21 @@ def _percentile(values,fraction):
     return sorted(values)[min(len(values)-1,int((len(values)-1)*fraction))] if values else None
 
 
-def run_agentic(thread,item):
+def _citation_correctness(item, selected_route, evidence, citation_ids):
+    """Score citations against available evidence and the case's expected route."""
+    route_alias={"document":"documents","clarify":"clarification"}
+    expected_route=route_alias.get(item.get("expected_route"),item.get("expected_route"))
+    citations_required=expected_route in {"documents","resume","web","stock"}
+    valid_ids=bool(evidence) and bool(citation_ids) and all(
+        str(value).isdigit() and 1 <= int(value) <= len(evidence) for value in citation_ids)
+    if citations_required:
+        return valid_ids and selected_route == expected_route
+    if citation_ids:
+        return valid_ids
+    return True
+
+
+def run_agentic(thread,item,*,model_name=None):
     """Run the project's actual adaptive graph against the isolated synthetic workspace."""
     from langchain_core.callbacks import UsageMetadataCallbackHandler
     from langchain_core.messages import AIMessage, HumanMessage
@@ -303,7 +326,8 @@ def run_agentic(thread,item):
     # No checkpointer in benchmark invocations: each case is an isolated turn,
     # and its explicit fixture history is the only conversation memory supplied.
     graph=build_graph(None)
-    config={"configurable":{"thread_id":thread,"user_id":"benchmark","model":MODELS[0],
+    selected_model=model_name or MODELS[0]
+    config={"configurable":{"thread_id":thread,"user_id":"benchmark","model":selected_model,
                             "deadline":time.monotonic()+120,"listener":lambda kind,value: node_trace.append(value) if kind=="node" else None},
             "callbacks":[meter],"recursion_limit":36,"run_name":"RAG benchmark D","tags":["benchmark","agentic"]}
     report={"pipeline":"adaptive_agentic","case_id":item["id"],"category":item["category"],
@@ -331,7 +355,8 @@ def run_agentic(thread,item):
                       termination_status=result.get("termination_status"),
                       error=("graph_terminal_error" if result.get("error_status") else None))
         citation_ids=set(__import__("re").findall(r"\[(\d+)\]",answer))
-        report["citation_correctness"]=(all(1<=int(i)<=len(evidence) for i in citation_ids) if citation_ids else not evidence)
+        report["citation_correctness"]=_citation_correctness(
+            item,result.get("selected_route"),evidence,citation_ids)
         report["abstention_correct"]=(result.get("termination_status")=="abstained") == (item["expected_behavior"]=="abstain")
         expected_route=item.get("expected_route")
         route_alias={"document":"documents","clarify":"clarification"}
@@ -346,7 +371,7 @@ def run_agentic(thread,item):
         report["input_tokens"]=sum(item["input_tokens"] for item in counts) if counts else None
         report["output_tokens"]=sum(item["output_tokens"] for item in counts) if counts else None
         report["generation_ms"]=report["end_to_end_ms"]
-        prices=json.loads(os.getenv("MODEL_PRICES_JSON","{}")).get(MODELS[0])
+        prices=json.loads(os.getenv("MODEL_PRICES_JSON","{}")).get(selected_model)
         report["estimated_cost_usd"]=(sum((value["input_tokens"]*prices[0]+value["output_tokens"]*prices[1])/1e6
             for value in counts) if prices and counts else None)
         report["retrieval_ms"]=round(sum(float(node.get("duration_ms",0)) for node in node_trace

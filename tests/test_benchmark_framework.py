@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from evaluation.benchmark import _metric_report
+from evaluation.benchmark import _citation_correctness, _metric_report
 from evaluation.benchmarking import comparison_status, new_run_metadata, regression_thresholds, save_report, summarize
 
 
@@ -12,6 +12,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BenchmarkDatasetTests(unittest.TestCase):
+    def test_document_case_requires_a_valid_citation_from_retrieved_evidence(self):
+        item = {"expected_route": "document"}
+        evidence = [{"content": "The incident commander approves emergency patches."}]
+        self.assertFalse(_citation_correctness(item, "documents", evidence, set()))
+        self.assertTrue(_citation_correctness(item, "documents", evidence, {"1"}))
+        self.assertFalse(_citation_correctness(item, "documents", evidence, {"2"}))
+        self.assertFalse(_citation_correctness(item, "general", evidence, {"1"}))
+
+    def test_non_source_answer_does_not_require_citation_but_rejects_fabricated_ids(self):
+        item = {"expected_route": "calculator"}
+        self.assertTrue(_citation_correctness(item, "calculator", [], set()))
+        self.assertFalse(_citation_correctness(item, "calculator", [], {"1"}))
+
     def test_versioned_dataset_has_reviewable_sources_and_behavior_labels(self):
         path = ROOT / "evaluation" / "datasets" / "rag_eval_v1.jsonl"
         cases = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]

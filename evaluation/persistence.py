@@ -27,6 +27,8 @@ def delete_conversation(conversation_id: str) -> None:
             (SELECT evaluation_id FROM evaluation_runs WHERE conversation_id=?)""", (conversation_id,))
         connection.execute("DELETE FROM evaluation_runs WHERE conversation_id=?", (conversation_id,))
         connection.execute("DELETE FROM answer_snapshots WHERE conversation_id=?", (conversation_id,))
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='generation_traces'").fetchone():
+            connection.execute("DELETE FROM generation_traces WHERE conversation_id=?", (conversation_id,))
 
 
 def _database_path() -> Path:
@@ -345,3 +347,22 @@ def get_evaluation_result(evaluation_id: str) -> EvaluationResult | None:
             (evaluation_id,),
         ).fetchone()
     return EvaluationResult.model_validate_json(row["result_json"]) if row else None
+
+
+def save_generation_trace(answer_id, conversation_id, trace_id):
+    # Correlation is supplementary and must never prevent a successful answer.
+    try:
+        with _connection(write=True) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS generation_traces(answer_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, trace_id TEXT NOT NULL)")
+            conn.execute("INSERT OR REPLACE INTO generation_traces VALUES (?,?,?)", (answer_id, conversation_id, trace_id))
+    except Exception:
+        pass
+
+
+def generation_trace(answer_id, conversation_id):
+    try:
+        with _connection() as conn:
+            row = conn.execute("SELECT trace_id FROM generation_traces WHERE answer_id=? AND conversation_id=?", (answer_id, conversation_id)).fetchone()
+            return row["trace_id"] if row else None
+    except Exception:
+        return None
