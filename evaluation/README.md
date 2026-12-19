@@ -108,8 +108,8 @@ Human judge reliability is not yet validated. The ten-case
 `datasets/human_review_template.csv` is intentionally blank; complete it with
 an independent human review before reporting agreement. Benchmark fixtures
 are synthetic text manuals and do not contain real PDF page numbers. A
-2026-12-19 one-case Agentic smoke run completed with a valid citation; four
-RAGAS metrics were measured with a 20B judge and answer correctness hit a
-provider rate limit. See [BENCHMARK.md](BENCHMARK.md) for exact partial results,
-limitations and reproduction details. The 61-case D/RAGAS comparison remains
-unmeasured.
+2026-12-19 one-case Agentic smoke run completed with a valid citation; all five
+RAGAS metrics completed with the 20B judge. This is a one-case observation,
+not a full benchmark or evidence of general improvement. See
+[BENCHMARK.md](BENCHMARK.md) for exact results, limitations and reproduction
+details. The 61-case D/RAGAS comparison remains unmeasured.
