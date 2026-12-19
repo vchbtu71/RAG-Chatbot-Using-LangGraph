@@ -2,8 +2,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
-from evaluation.benchmarking import new_run_metadata, regression_thresholds, save_report, summarize
+from evaluation.benchmark import _metric_report
+from evaluation.benchmarking import comparison_status, new_run_metadata, regression_thresholds, save_report, summarize
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +42,40 @@ class BenchmarkDatasetTests(unittest.TestCase):
             json_path, csv_path = save_report(report, Path(temp) / "run.json")
             self.assertIn("run_id", json.loads(json_path.read_text(encoding="utf-8")))
             self.assertIn("case_id", csv_path.read_text(encoding="utf-8-sig"))
+
+    def test_comparison_status_does_not_call_failed_agentic_run_measured(self):
+        rows = [{"pipeline": pipeline} for pipeline in ("dense", "hybrid_rrf", "hybrid_reranked")]
+        rows.append({"pipeline": "adaptive_agentic", "error": "RateLimitError"})
+        status = comparison_status(rows, selected=1, total=61, agentic=True, ragas=False)
+        self.assertEqual(status["A_dense"], "measured_subset")
+        self.assertEqual(status["D_adaptive_agentic"], "incomplete_or_failed")
+
+    def test_ragas_failure_prevents_full_dataset_claim(self):
+        rows = [{"pipeline": pipeline, "evaluation": {"faithfulness": {"status": "failed", "score": None}}}
+                for pipeline in ("dense", "hybrid_rrf", "hybrid_reranked")]
+        status = comparison_status(rows, selected=1, total=1, agentic=False, ragas=True)
+        self.assertEqual(status["A_dense"], "evaluation_incomplete_or_failed")
+
+    def test_only_selected_ragas_arm_requires_judge_result(self):
+        rows = [{"pipeline": pipeline} for pipeline in ("dense", "hybrid_rrf", "hybrid_reranked")]
+        rows.append({"pipeline": "adaptive_agentic", "evaluation": {
+            "faithfulness": {"status": "completed", "score": 1.0}}})
+        status = comparison_status(rows, selected=1, total=61, agentic=True, ragas=True,
+                                   judged_pipelines={"adaptive_agentic"})
+        self.assertEqual(status["A_dense"], "measured_subset")
+        self.assertEqual(status["D_adaptive_agentic"], "measured_subset")
+
+    def test_ragas_display_names_export_under_stable_metric_keys(self):
+        metrics = _metric_report([SimpleNamespace(metric_name="Answer Relevancy",
+                                                  status="completed", score=0.9)])
+        self.assertEqual(metrics["answer_relevancy"]["score"], 0.9)
+        record = {"pipeline":"adaptive_agentic","case_id":"sample","category":"simple_factual",
+                  "question":"Question?","contexts":[],"evaluation":metrics}
+        with tempfile.TemporaryDirectory() as temp:
+            _, csv_path = save_report({"queries":[record]},Path(temp)/"run.json")
+            import csv
+            with csv_path.open(encoding="utf-8-sig",newline="") as stream:
+                self.assertEqual(next(csv.DictReader(stream))["answer_relevancy"],"0.9")
 
 
 if __name__ == "__main__":

@@ -45,6 +45,22 @@ class AgenticGraphTests(unittest.TestCase):
         self.assertEqual(captured["options"]["method"],"json_schema")
         self.assertIn("Revenue was $120 million",captured["prompt"])
 
+    def test_single_sentence_structured_citation_is_restored_before_grounding(self):
+        evidence=[{"content":"The incident commander approves emergency patches.",
+                   "metadata":{"document_id":"owned-doc","source_file":"manual.pdf","page":1}}]
+        state={"selected_route":"documents","original_query":"Who approves emergency patches?",
+               "rewritten_query":"Who approves emergency patches?","context_relevance":"sufficient",
+               "reranked_documents":evidence,"generation_retry_count":0,"messages":[]}
+        with patch.object(agent,"ask",return_value=agent.CitedAnswer(
+            answer="The incident commander approves emergency patches.",citation_ids=[1])):
+            result=agent.generate_answer(state,self.config())
+        self.assertIn("[1]",result["generated_answer"])
+        self.assertEqual(result["citation_ids"],[1])
+        self.assertTrue(result["citation_structure_valid"])
+        self.assertEqual(agent._restore_single_sentence_citations("Two claims. A second claim.",{1},1),
+                         "Two claims. A second claim.")
+        self.assertEqual(agent._restore_single_sentence_citations("One claim.",{2},1),"One claim.")
+
     def test_query_rewrite_preserves_followup_context(self):
         state = {"original_query": "What about its risks?", "retrieval_retry_count": 0,
                  "messages": [HumanMessage(content="Compare Acme and Northwind."),

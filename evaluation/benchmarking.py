@@ -14,6 +14,32 @@ from uuid import uuid4
 ARTIFACT_DIR = Path(__file__).resolve().parent / "reports"
 
 
+def comparison_status(records: list[dict[str, Any]], *, selected: int, total: int,
+                      agentic: bool, ragas: bool,
+                      judged_pipelines: set[str] | None = None) -> dict[str, str]:
+    """Distinguish a complete comparison from a subset or provider failure."""
+    names = {"A_dense": "dense", "B_hybrid": "hybrid_rrf",
+             "C_hybrid_reranked": "hybrid_reranked"}
+    if agentic:
+        names["D_adaptive_agentic"] = "adaptive_agentic"
+    judged = set(names.values()) if ragas and judged_pipelines is None else (judged_pipelines or set())
+    status = {}
+    for label, pipeline in names.items():
+        rows = [row for row in records if row["pipeline"] == pipeline]
+        if len(rows) != selected or any(row.get("error") for row in rows):
+            status[label] = "incomplete_or_failed"
+        elif pipeline in judged and (any(row.get("evaluation_error") for row in rows)
+                        or any(not row.get("evaluation") for row in rows)
+                        or any(metric.get("status") == "failed" for row in rows
+                               for metric in row.get("evaluation", {}).values())):
+            status[label] = "evaluation_incomplete_or_failed"
+        else:
+            status[label] = "measured_full_dataset" if selected == total else "measured_subset"
+    if not agentic:
+        status["D_adaptive_agentic"] = "not_run_requires_--agentic"
+    return status
+
+
 def percentile(values: list[float], fraction: float) -> float | None:
     if not values:
         return None

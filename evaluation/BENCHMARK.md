@@ -27,6 +27,13 @@ To also generate A/B/C answers with the same configured Groq model and score all
 .\.venv\Scripts\python.exe -m evaluation.benchmark --limit 250 --agentic --ragas --baseline-repeats 2
 ```
 
+For quota-limited providers, run a small explicit slice and choose the judged arms. `--offset` is a zero-based case index, and `--limit` is the number of cases from that index. Each slice is a separate report; do not average slice means or label a subset as the full 61-case comparison. The runner prints case and judge progress, stops after a provider rate limit or first judge failure, and writes incomplete runs outside `latest.json` unless `--output` is given. One judged answer has a 120-second default timeout, configurable with `--judge-timeout-seconds`.
+
+```powershell
+$env:RAGAS_GROQ_MODEL = "openai/gpt-oss-20b" # evaluator only; answer generation remains 120B
+.\.venv\Scripts\python.exe -u -m evaluation.benchmark --offset 0 --limit 1 --agentic --ragas --ragas-arms adaptive_agentic --output .data/agentic-sample.json
+```
+
 The generation and judge modes make external API requests and may incur provider charges. They are opt-in. They capture the exact per-arm contexts in `AnswerSnapshot` before RAGAS scoring; RAGAS evaluation does not re-run retrieval. Per-metric failures/unavailable results are retained explicitly. Price estimates remain null unless `MODEL_PRICES_JSON` contains the configured model's input/output price per million tokens.
 
 The runner records dataset version, generation/judge/embedding model IDs, prompt version, chunk size/overlap, top-k, candidate count, RRF constant, sparse encoder, reranker, rank results, stage latencies, contexts and (when generation runs) tokens, cost, retries, routing, citation, abstention, tool and task results. A run without `--agentic` clearly marks D as not run. The current dataset has no web/stock tool cases; tool-call success is therefore null unless a case actually invokes a tool.
@@ -47,7 +54,9 @@ Two dense baseline runs observed Recall@5 100% both times; sample standard devia
 
 The checked-in JSON/CSV report is the machine-readable record for this run, including per-query retrieved metadata. These are local retrieval measurements, not Render latency. No generation, RAGAS judging, token/cost, tool, route, citation, abstention or task-completion results are claimed by this retrieval-only run.
 
-An agentic smoke run was attempted, but the environment could not connect to the configured Groq API. Its safe fallback abstained and did not complete the question; it is not evidence of agentic answer quality. Run `--agentic` from an environment with working provider connectivity to measure D. Run `--ragas` only when judge credentials and budget are available. A representative human review remains pending.
+On 2026-12-19, the first synthetic case was rerun after fixing a citation-format failure: D answered with the incident commander and valid `[1]`, with 2,844.8 ms end-to-end, 3,693 input tokens, 409 output tokens, no retries, and task completion in the saved partial report. This is **one case**, not a 61-case D score. A one-case RAGAS attempt with 120B as the judge timed out after 90 seconds. A second attempt with the available 20B judge completed faithfulness 1.0, answer relevancy 0.9214, context precision ~1.0 and context recall 1.0; answer correctness failed when Groq returned a rate limit. The exact partial [JSON](reports/agentic_smoke_2026-12-19.json) and [CSV](reports/agentic_smoke_2026-12-19.csv) preserve the failure. No complete RAGAS aggregate or D improvement is claimed.
+
+The 61-case retrieval report remains `reports/latest.json` and powers the dashboard. A full generated A/B/C/D plus five-metric RAGAS comparison requires substantially more provider calls than this account had available in the observed quota window. Resume with explicit slices after quota resets or with sufficient provider capacity, then compare the same cases under the same generation and judge settings. The ten-case human review template still needs an independent human reviewer; AI self-review cannot establish human agreement.
 
 ## Interpretation and extensions
 

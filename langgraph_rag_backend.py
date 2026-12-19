@@ -594,6 +594,16 @@ def _citation_ids(answer: str) -> list[int]:
     return [int(value) if len(value) <= 5 else -1 for value in re.findall(r"\[\s*([0-9]+)\s*\]", answer)]
 
 
+def _restore_single_sentence_citations(answer: str, structured_ids: set[int] | None,
+                                       source_count: int) -> str:
+    """Use returned structured IDs when a one-sentence draft omits its inline markers."""
+    if (_citation_ids(answer) or not structured_ids
+            or not structured_ids <= set(range(1, source_count + 1))
+            or len(re.findall(r"[.!?](?:\s|$)", answer)) > 1):
+        return answer
+    return answer.rstrip() + " " + " ".join(f"[{index}]" for index in sorted(structured_ids))
+
+
 def generate_answer(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
     progress(config, "activity", "Generating response")
     route = state.get("selected_route")
@@ -669,6 +679,8 @@ def generate_answer(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
                     "error_status": "generation_failed"}
     answer = re.sub(r"【\s*([0-9]+)\s*】|［\s*([0-9]+)\s*］",
                     lambda match: f"[{match[1] or match[2]}]", answer)
+    if route in {"documents", "resume", "web"}:
+        answer = _restore_single_sentence_citations(answer, structured_ids, len(contexts))
     inline_ids = set(_citation_ids(answer))
     citations_match = structured_ids is None or inline_ids == structured_ids
     return {"generated_answer": answer, "citation_ids": sorted(inline_ids),
