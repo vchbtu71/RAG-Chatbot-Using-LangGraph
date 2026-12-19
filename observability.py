@@ -39,14 +39,15 @@ def _worker():
         method, payload = _QUEUE.get()
         try:
             if client is None:
-                client = Client(api_key=os.environ["LANGSMITH_API_KEY"],
+                client = Client(api_key=os.environ["LANGSMITH_API_KEY"].strip(),
                     api_url=os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com"),
                     auto_batch_tracing=False, timeout_ms=2000)
             getattr(client, method)(**payload)
             _COUNTERS["exported"] += 1
-        except Exception:
+        except Exception as exc:
             _COUNTERS["export_errors"] += 1
-            LOG.warning('{"event":"trace_export_failed"}')
+            # Class name only: exception messages can contain credentials or bodies.
+            LOG.warning(json.dumps({"event":"trace_export_failed", "error_type":type(exc).__name__}))
         finally:
             _QUEUE.task_done()
 
