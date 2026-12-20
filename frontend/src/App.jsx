@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, API_URL, initializeSession, jsonBody, streamAnswer } from "./client.js";
-import { WorkspaceBadge, DocumentList, Sources, AnswerActions } from "./WorkspaceTools.jsx";
+import { WorkspaceBadge, DocumentList, Sources, AnswerActions, GroundingStatus } from "./WorkspaceTools.jsx";
 import ContextIQLogo from "./ContextIQLogo.jsx";
 import ReactMarkdown from "react-markdown";
 import "./workspace.css";
@@ -615,6 +615,7 @@ function WorkspaceApp() {
                     ) : (
                       <div className="message-content">{message.content}</div>
                     )}
+                    {message.role === "assistant" && <GroundingStatus verified={message.grounding_valid} sourceCount={message.sources?.length || 0} />}
                     {message.role === "assistant" && <Sources sources={message.sources} threadId={threadId} answerId={message.answer_id} onError={setError} />}
                     {message.role === "assistant" && <AnswerActions answerId={message.answer_id} threadId={threadId} content={message.content} onCopy={copyAnswer} onRegenerate={regenerateLatest} canRegenerate={index === messages.length-1} disabled={busy} onError={setError} />}
                     {message.role === "assistant" && (

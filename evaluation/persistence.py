@@ -76,6 +76,7 @@ def initialize_evaluation_store() -> None:
                 question TEXT NOT NULL,
                 answer TEXT NOT NULL,
                 contexts_json TEXT NOT NULL,
+                grounding_valid INTEGER,
                 captured_at TEXT NOT NULL,
                 UNIQUE (conversation_id, answer_id)
             );
@@ -104,6 +105,9 @@ def initialize_evaluation_store() -> None:
             COMMIT;
             """
         )
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(answer_snapshots)")}
+        if "grounding_valid" not in columns:
+            connection.execute("ALTER TABLE answer_snapshots ADD COLUMN grounding_valid INTEGER")
 
 
 def save_answer_snapshot(
@@ -113,6 +117,7 @@ def save_answer_snapshot(
     question: str,
     answer: str,
     contexts: list[RetrievedContext],
+    grounding_valid: bool | None = None,
 ) -> AnswerSnapshot:
     initialize_evaluation_store()
     captured_at = datetime.now(timezone.utc)
@@ -122,19 +127,21 @@ def save_answer_snapshot(
         question=question,
         answer=answer,
         contexts=contexts,
+        grounding_valid=grounding_valid,
         captured_at=captured_at,
     )
     with _connection(write=True) as connection:
         connection.execute(
             """INSERT INTO answer_snapshots
-               (answer_id, conversation_id, question, answer, contexts_json, captured_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+               (answer_id, conversation_id, question, answer, contexts_json, grounding_valid, captured_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (
                 snapshot.answer_id,
                 snapshot.conversation_id,
                 snapshot.question,
                 snapshot.answer,
                 json.dumps([context.model_dump(mode="json") for context in contexts]),
+                None if grounding_valid is None else int(grounding_valid),
                 captured_at.isoformat(),
             ),
         )
@@ -148,6 +155,7 @@ def _snapshot_from_row(row: sqlite3.Row) -> AnswerSnapshot:
         question=row["question"],
         answer=row["answer"],
         contexts=[RetrievedContext.model_validate(item) for item in json.loads(row["contexts_json"])],
+        grounding_valid=(None if row["grounding_valid"] is None else bool(row["grounding_valid"])),
         captured_at=datetime.fromisoformat(row["captured_at"]),
     )
 

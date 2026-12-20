@@ -29,6 +29,10 @@
 .answer-action-bar button:disabled { opacity: .5; cursor: not-allowed; }
 .answer-action-bar button:focus-visible, .stream-stop:focus-visible, .doc-row input:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 2px; }
 .feedback-confirmation { display: inline-flex; align-items: center; gap: 4px; color: var(--text-dim); font-size: 10px; }
+.grounding-status { display: inline-flex; align-items: center; gap: 6px; margin-top: 9px; color: var(--text-dim); font-size: 11px; line-height: 1.4; }
+.grounding-verified { color: #91b49a; }
+.grounding-unverified svg { color: #d4a078; }
+.grounding-unknown svg, .grounding-no-docs svg { color: var(--text-dim); }
 .source-citation-card { width: min(100%, 380px); margin-top: 10px; padding: 10px 12px; border: 1px solid var(--theme-line); border-radius: 12px; background: color-mix(in srgb, var(--surface-raised) 58%, transparent); }
 .source-citation-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; color: var(--theme-accent); font-size: 11px; }
 .source-citation-heading nav { display: flex; gap: 5px; }

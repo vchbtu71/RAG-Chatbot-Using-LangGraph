@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { api, jsonBody, request } from "./client.js";
-import { Check, Copy, RotateCw, ThumbsDown, ThumbsUp } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, Copy, RotateCw, ThumbsDown, ThumbsUp } from "lucide-react";
+
+export function GroundingStatus({ verified, sourceCount = 0 }) {
+  if (verified === true && sourceCount > 0) return <div className="grounding-status grounding-verified" role="status"><CheckCircle2 size={15}/>Retrieved and verified evidence</div>;
+  if (verified === true) return <div className="grounding-status grounding-no-docs" role="status"><CheckCircle2 size={15}/>No document sources used</div>;
+  if (verified === false) return <div className="grounding-status grounding-unverified" role="status"><AlertCircle size={15}/>{sourceCount > 0 ? "Evidence could not be verified" : "No verified sources for this response"}</div>;
+  return <div className="grounding-status grounding-unknown" role="status"><AlertCircle size={15}/>Grounding status unavailable</div>;
+}
 
 export function Sources({ sources, threadId, answerId, onError }) {
   const [preview, setPreview] = useState(null);

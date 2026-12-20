@@ -32,6 +32,7 @@ class EvaluationPersistenceTests(unittest.TestCase):
             question="What is in this document?",
             answer="The document says hello.",
             contexts=[RetrievedContext(content="Exact source context", metadata={"page": 4})],
+            grounding_valid=True,
         )
 
     def tearDown(self) -> None:
@@ -94,6 +95,10 @@ class EvaluationPersistenceTests(unittest.TestCase):
                 )
             }
         self.assertTrue({"answer_snapshots", "evaluation_runs", "evaluation_results"}.issubset(tables))
+
+    def test_grounding_result_is_persisted_with_the_answer_snapshot(self) -> None:
+        restored = persistence.get_answer_snapshot(self.answer_id, self.conversation_id)
+        self.assertIs(restored.grounding_valid, True)
 
     def test_result_and_reference_persist_after_connection_reopen(self) -> None:
         run, original = self.create_final_run(self.answer_id, self.conversation_id)
@@ -242,6 +247,7 @@ class EvaluationPersistenceTests(unittest.TestCase):
             ).fetchone() is not None
 
         self.assertEqual(restored.contexts[0].content, "old captured context")
+        self.assertIsNone(restored.grounding_valid)
         self.assertTrue(results_table_exists)
 
 

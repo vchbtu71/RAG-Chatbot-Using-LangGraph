@@ -23,6 +23,7 @@ class AnswerSnapshot(BaseModel):
     question: str
     answer: str
     contexts: list[RetrievedContext] = Field(default_factory=list)
+    grounding_valid: bool | None = None
     captured_at: datetime
 
 

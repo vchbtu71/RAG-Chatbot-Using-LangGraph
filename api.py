@@ -310,7 +310,9 @@ def history(thread_id: str):
         elif isinstance(item,AIMessage) and item.text and not item.tool_calls:
             snap = snapshots.get(item.id)
             messages.append({"role":"assistant","content":snap.answer if snap else item.text,"answer_id":item.id,
-                             "sources":snap.contexts if snap else [],"evaluation_available":bool(snap and snap.contexts)})
+                             "sources":snap.contexts if snap else [],
+                             "grounding_valid":snap.grounding_valid if snap else None,
+                             "evaluation_available":bool(snap and snap.contexts)})
     docs = doc_list(thread_id)
     return {"id":thread_id,"messages":messages,"documents":docs,"document":docs[-1] if docs else {}}
 
@@ -580,8 +582,11 @@ def run_turn(uid, thread, body, listener, request_id=None):
             raise
         answer = result["messages"][-1]
         contexts = [RetrievedContext(**e) for e in result.get("evidence",[])]
+        grounding_valid = result.get("grounding_valid")
+        if not isinstance(grounding_valid, bool):
+            grounding_valid = None
         evaluations.save_answer_snapshot(answer_id=answer.id,conversation_id=thread,question=body.message,
-                                         answer=answer.text,contexts=contexts)
+                                         answer=answer.text,contexts=contexts,grounding_valid=grounding_valid)
         latency = round(1000*(time.perf_counter()-started))
         counts = list(meter.usage_metadata.values())
         inp = sum(m["input_tokens"] for m in counts) if counts else None
@@ -595,6 +600,7 @@ def run_turn(uid, thread, body, listener, request_id=None):
                          VALUES (?,?,?,?,?,?,?,?)""",(answer.id,thread,body.model,latency,inp,out,cost,len(contexts)))
             conn.execute("UPDATE threads SET title=? WHERE id=? AND title='New chat'",(body.message.strip()[:48],thread))
         return {"answer":answer.text,"answer_id":answer.id,"sources":[c.model_dump() for c in contexts],
+                "grounding_valid":grounding_valid,
                 "evaluation_available":bool(contexts),"latency_ms":latency,"input_tokens":inp,
                 "output_tokens":out,"cost_usd":cost,"node_trace":trace,"generation_trace_id":observer.run_id}
 
