@@ -119,3 +119,5 @@ After fixing a live route defect where the intent model sent an ordinary questio
 | Answer Correctness | 0.641282 | completed |
 
 This is one real answer scored by the configured RAGAS judge. It is a diagnostic only, not an aggregate score, four-arm comparison, measured improvement, or estimate of general system quality. The preceding pre-fix attempt used unrelated web results for the selected-document question; its document-context metrics were zero and that result is not included above.
+
+The post-push hosted smoke is not a benchmark result: the public Render API accepted an isolated upload and chat, but the deployed answer used web results rather than the selected PDF and did not return the current retrieval metadata fields. Its evaluation start was accepted but completion was not verified. Do not combine hosted output with the local diagnostic above.
