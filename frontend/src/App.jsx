@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, API_URL, initializeSession, jsonBody, streamAnswer } from "./client.js";
-import { WorkspaceBadge, DocumentList, Sources } from "./WorkspaceTools.jsx";
+import { WorkspaceBadge, Sources } from "./WorkspaceTools.jsx";
 import ReactMarkdown from "react-markdown";
 import "./workspace.css";
 import remarkGfm from "remark-gfm";
@@ -438,7 +438,6 @@ function WorkspaceApp() {
         <div className="sidebar-label">YOUR WORKSPACE</div>
         <div className="sidebar-nav-item active"><MessageSquare size={16} /><span>Conversations</span></div>
 
-        <DocumentList docs={docs} disabled={locked} onDelete={deleteDoc} onRetry={retryDoc} onReindex={reindexDoc} />
 
         <div className="history-heading">
           <span>Recent</span><span className="history-count">{threads.length}</span>
