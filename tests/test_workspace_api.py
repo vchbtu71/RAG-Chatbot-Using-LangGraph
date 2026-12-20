@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 import api
 from langgraph_rag_backend import chatbot
-from workspace import db, digest, workspace_pool
+from workspace import db, digest, workspace_pool, initialize
 from document_index import COLLECTION, DENSE, remove_vectors, search
 
 
@@ -48,6 +48,19 @@ class WorkspaceApiTests(unittest.TestCase):
     def session(self):
         token = self.client.post("/api/session").json()["token"]
         return {"Authorization":"Bearer " + token}
+
+    def test_workspace_schema_version_and_conversation_survive_restart(self):
+        with db() as conn:
+            before = conn.execute("SELECT owner,title FROM threads WHERE id=?",(self.thread,)).fetchone()
+            self.assertIsNotNone(before)
+            versions = conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
+            self.assertIn(1,[row["version"] for row in versions])
+        # A new app process reruns idempotent initialization against the same isolated DB.
+        initialize()
+        with db() as conn:
+            after = conn.execute("SELECT owner,title FROM threads WHERE id=?",(self.thread,)).fetchone()
+            self.assertEqual(dict(before),dict(after))
+            self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM schema_migrations WHERE version=1").fetchone()["n"],1)
 
     def test_postgres_pool_checks_connections_and_retires_idle_entries(self):
         captured = {}

@@ -73,6 +73,7 @@ def initialize():
         raise RuntimeError("Production requires DATABASE_URL for workspace ownership and sessions.")
     with db() as conn:
         schema = """
+            CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, name TEXT UNIQUE, password BLOB, salt BLOB);
             CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
                 expires REAL NOT NULL);
@@ -102,6 +103,7 @@ def initialize():
             conn.execute("ALTER TABLE docs ADD COLUMN IF NOT EXISTS vector_version INTEGER NOT NULL DEFAULT 1")
             conn.execute("ALTER TABLE docs ADD COLUMN IF NOT EXISTS embedding_model TEXT NOT NULL DEFAULT ''")
             conn.execute("UPDATE docs SET embedding_model=? WHERE vector_version>=2 AND embedding_model=''",(os.getenv("RETRIEVAL_DENSE_MODEL","BAAI/bge-small-en-v1.5").strip(),))
+            conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES (?,?) ON CONFLICT(version) DO NOTHING",(1,time.time()))
         else:
             conn.executescript("PRAGMA journal_mode=WAL;" + schema +
                 "CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(body, doc UNINDEXED, thread UNINDEXED, page UNINDEXED);")
@@ -111,6 +113,7 @@ def initialize():
             if "embedding_model" not in columns:
                 conn.execute("ALTER TABLE docs ADD COLUMN embedding_model TEXT NOT NULL DEFAULT ''")
             conn.execute("UPDATE docs SET embedding_model=? WHERE vector_version>=2 AND embedding_model=''",(os.getenv("RETRIEVAL_DENSE_MODEL","BAAI/bge-small-en-v1.5").strip(),))
+            conn.execute("INSERT INTO schema_migrations(version,applied_at) VALUES (?,?) ON CONFLICT(version) DO NOTHING",(1,time.time()))
 
 
 def rows(sql, params=()):
