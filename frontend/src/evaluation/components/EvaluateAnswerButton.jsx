@@ -1,18 +1,19 @@
-import { Activity, AlertCircle } from "lucide-react";
+import { AlertCircle, ChartNoAxesColumn, LoaderCircle } from "lucide-react";
 
-export default function EvaluateAnswerButton({ answerId, onClick }) {
+export default function EvaluateAnswerButton({ answerId, onClick, loading = false }) {
   const available = typeof answerId === "string" && answerId.trim().length > 0;
   return (
     <div className="evaluate-answer-wrap">
       <button
         type="button"
         className="evaluate-answer-button"
-        disabled={!available}
-        title={available ? "Evaluate this answer" : "This answer has no evaluation ID."}
+        disabled={!available || loading}
+        aria-busy={loading}
+        title={available ? "Evaluate this response" : "This response has no evaluation ID."}
         onClick={onClick}
       >
-        {available ? <Activity size={14} /> : <AlertCircle size={14} />}
-        Evaluate Answer
+        {loading ? <LoaderCircle className="evaluate-answer-spinner" size={15} aria-hidden="true" /> : available ? <ChartNoAxesColumn size={15} aria-hidden="true" /> : <AlertCircle size={15} aria-hidden="true" />}
+        Evaluate response
       </button>
       {!available && <span className="evaluate-answer-hint">Evaluation is unavailable because this answer has no ID.</span>}
     </div>
