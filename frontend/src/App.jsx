@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, API_URL, initializeSession, jsonBody, streamAnswer } from "./client.js";
 import { WorkspaceBadge, DocumentList, Sources, AnswerActions } from "./WorkspaceTools.jsx";
+import ContextIQLogo from "./ContextIQLogo.jsx";
 import ReactMarkdown from "react-markdown";
 import "./workspace.css";
 import remarkGfm from "remark-gfm";
@@ -463,8 +464,7 @@ function WorkspaceApp() {
       <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
         <div className="brand-row">
           <button className="brand-home" disabled={locked} onClick={newThread} title="Go to home" aria-label="ContextIQ home">
-            <div className="brand-mark"><Sparkles size={17} strokeWidth={2.3} /></div>
-            <span className="brand-name">ContextIQ</span>
+            <ContextIQLogo className="sidebar-contextiq-logo" iconSize={30} />
           </button>
           <button className="icon-button sidebar-close" aria-label="Close menu" onClick={() => setSidebarOpen(false)}><X size={18} /></button>
         </div>
@@ -704,7 +704,7 @@ function WakeScreen({ state, seconds, onRetry }) {
   const stateText = { checking: "Checking backend readiness", connecting: "Connecting to backend", initializing: "Backend is initializing", unavailable: "Backend is not ready yet" }[state] || "Waiting for backend";
   return <main className="wake-screen" aria-live="polite">
     <section className="wake-card">
-      <div className="wake-brand"><span className="wake-mark"><Sparkles size={21}/></span><span>ContextIQ</span></div>
+      <ContextIQLogo className="wake-brand-logo" iconSize={48} />
       <div className="wake-orbit" aria-hidden="true"><span/><span/><Sparkles size={25}/></div>
       <h1>Preparing your AI workspace</h1>
       <p className="wake-description">The backend is starting up. Free-tier hosting may take a minute or longer to wake up.</p>
