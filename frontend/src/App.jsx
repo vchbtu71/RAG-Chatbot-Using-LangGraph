@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, API_URL, initializeSession, jsonBody, streamAnswer } from "./client.js";
-import { WorkspaceBadge, DocumentList, Sources } from "./WorkspaceTools.jsx";
+import { WorkspaceBadge, DocumentList, Sources, AnswerActions } from "./WorkspaceTools.jsx";
 import ReactMarkdown from "react-markdown";
 import "./workspace.css";
 import remarkGfm from "remark-gfm";
@@ -8,7 +8,6 @@ import EvaluateAnswerButton from "./evaluation/components/EvaluateAnswerButton.j
 import EvaluationPanel from "./evaluation/components/EvaluationPanel.jsx";
 import {
   ArrowDown,
-  Copy,
   ArrowUp,
   ArrowUpRight,
   Download,
@@ -25,7 +24,6 @@ import {
   Plus,
   Sparkles,
   Square,
-  RotateCw,
   X,
   Trash2,
 } from "lucide-react";
@@ -614,7 +612,7 @@ function WorkspaceApp() {
                       <div className="message-content">{message.content}</div>
                     )}
                     {message.role === "assistant" && <Sources sources={message.sources} threadId={threadId} answerId={message.answer_id} onError={setError} />}
-                    {message.role === "assistant" && <div className="message-actions"><button type="button" onClick={() => copyAnswer(message.content)} aria-label="Copy answer"><Copy size={14}/>Copy</button>{index === messages.length-1 && <button type="button" disabled={busy} onClick={regenerateLatest}><RotateCw size={14}/>Regenerate</button>}</div>}
+                    {message.role === "assistant" && <AnswerActions answerId={message.answer_id} threadId={threadId} content={message.content} onCopy={copyAnswer} onRegenerate={regenerateLatest} canRegenerate={index === messages.length-1} disabled={busy} onError={setError} />}
                     {message.role === "assistant" && (
                       <EvaluateAnswerButton
                         answerId={message.answer_id}

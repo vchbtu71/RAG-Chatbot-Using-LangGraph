@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api, jsonBody, request } from "./client.js";
+import { Check, Copy, RotateCw, ThumbsDown, ThumbsUp } from "lucide-react";
 
 export function Sources({ sources, threadId, answerId, onError }) {
   const [preview, setPreview] = useState(null);
   const [previewError, setPreviewError] = useState("");
-  const [saved, setSaved] = useState("");
-  const [report, setReport] = useState(null);
   const [sourceState, setSourceState] = useState({});
   useEffect(() => () => { if (preview?.blob) URL.revokeObjectURL(preview.blob); }, [preview]);
   async function view(meta) {
@@ -25,20 +24,21 @@ export function Sources({ sources, threadId, answerId, onError }) {
       setSourceState(current => ({...current,[citationId]:{error:e.message}}));
     }
   }
-  async function rate(rating, detail = "") {
-    try {
-      await api("/threads/"+threadId+"/feedback/"+encodeURIComponent(answerId), jsonBody({ rating, report: detail }, "PUT"));
-      setSaved(rating); setReport(null);
-    } catch (e) { onError(e.message); }
-  }
   return <div className="answer-tools">
-    {!!sources?.length && <details><summary>Sources ({sources.length})</summary>{sources.map((source, i) => {
+    {!!sources?.length && <div className="source-citation-card" aria-label="Answer sources">
+      <div className="source-citation-heading"><strong>Sources</strong><nav aria-label="Jump to cited source">{sources.map((source, i) => {
+        const citationId = Number(source.metadata?.citation_id || i + 1);
+        return <a key={source.metadata?.chunk_id || citationId} href={"#source-"+answerId+"-"+citationId} aria-label={"Open source "+citationId}>[{citationId}]</a>;
+      })}</nav></div>
+      {sources.map((source, i) => {
       const m = source.metadata;
       const citationId = Number(m.citation_id || i + 1);
       const excerptState = sourceState[citationId];
       const externalUrl = /^https?:\/\//i.test(m.source_url || "") ? m.source_url : "";
-      return <section key={m.chunk_id || m.document_id || i} id={"source-"+answerId+"-"+citationId}>
-        <strong>[{citationId}] {m.source_file || "Source"}{externalUrl ? " · Website" : ` · ${m.source_file?.endsWith(".xlsx") ? "Sheet" : "Page"} ${m.page_number || m.page || 1}`}</strong>
+      const filename = m.source_file || m.filename || "Document source";
+      const location = externalUrl ? "Web source" : `${/\.xlsx$/i.test(filename) ? "Sheet" : "Page"} ${m.page_number || m.page || 1}`;
+      return <details className="source-citation-row" key={m.chunk_id || m.document_id || i} id={"source-"+answerId+"-"+citationId}>
+        <summary><span>{filename} · {location}</span><span aria-hidden="true">⌄</span></summary>
         {m.section && <small className="source-section">{m.section}</small>}
         {externalUrl && <a href={externalUrl} target="_blank" rel="noopener noreferrer">Open source</a>}
         <p>{excerptState?.excerpt || source.content}</p>
@@ -47,20 +47,31 @@ export function Sources({ sources, threadId, answerId, onError }) {
         {excerptState?.available === false && <small role="status">This document is no longer indexed; the saved excerpt is retained.</small>}
         {m.document_id && !externalUrl && /\.pdf$/i.test(m.source_file || "") &&
           <button onClick={() => view(m)}>Open PDF at page {m.page_number || m.page}</button>}
-      </section>;
-    })}</details>}
+      </details>;
+    })}</div>}
     {previewError && <p role="status">{previewError}</p>}
     {preview && <div><button onClick={() => setPreview(null)}>Close PDF</button>
       <iframe title={"Source PDF at page "+preview.page} src={preview.url} className="pdf-preview" />
     </div>}
-    {answerId && <div className="rating" aria-label="Answer feedback">
-      {["helpful","unhelpful","incorrect"].map(r => <button key={r} aria-pressed={saved === r}
-        onClick={() => r === "incorrect" ? setReport("") : rate(r)}>{r === "incorrect" ? "Report incorrect answer" : r}</button>)}
-      {saved && <small role="status">Feedback saved</small>}
-    </div>}
-    {report !== null && <form onSubmit={e => {e.preventDefault(); rate("incorrect",report);}}>
-      <input aria-label="What was incorrect?" placeholder="What was incorrect?" maxLength={2000} value={report} onChange={e => setReport(e.target.value)}/>
-      <button>Send report</button><button type="button" onClick={() => setReport(null)}>Cancel</button></form>}
+  </div>;
+}
+
+export function AnswerActions({ answerId, threadId, content, onCopy, onRegenerate, canRegenerate, disabled, onError }) {
+  const [saved, setSaved] = useState("");
+  async function rate(rating) {
+    try {
+      await api("/threads/"+threadId+"/feedback/"+encodeURIComponent(answerId), jsonBody({ rating, report: "" }, "PUT"));
+      setSaved(rating);
+    } catch (error) { onError(error.message); }
+  }
+  return <div className="answer-action-bar" aria-label="Answer actions">
+    <button type="button" onClick={() => onCopy(content)} aria-label="Copy answer" title="Copy answer"><Copy size={17}/></button>
+    {canRegenerate && <button type="button" disabled={disabled} onClick={onRegenerate} aria-label="Regenerate answer" title="Regenerate answer"><RotateCw size={17}/></button>}
+    {answerId && <>
+      <button type="button" className={saved === "helpful" ? "feedback-selected" : ""} aria-pressed={saved === "helpful"} onClick={() => rate("helpful")} aria-label="Mark answer helpful" title="Helpful"><ThumbsUp size={17}/></button>
+      <button type="button" className={saved === "unhelpful" ? "feedback-selected" : ""} aria-pressed={saved === "unhelpful"} onClick={() => rate("unhelpful")} aria-label="Mark answer unhelpful" title="Not helpful"><ThumbsDown size={17}/></button>
+      {saved && <span className="feedback-confirmation" role="status"><Check size={13}/>Saved</span>}
+    </>}
   </div>;
 }
 
