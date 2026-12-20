@@ -13,6 +13,7 @@ import {
   Download,
   Check,
   FileText,
+  Files,
   Lightbulb,
   LoaderCircle,
   ListChecks,
@@ -474,9 +475,6 @@ function WorkspaceApp() {
 
         <div className="sidebar-label">YOUR WORKSPACE</div>
         <div className="sidebar-nav-item active"><MessageSquare size={16} /><span>Conversations</span></div>
-        <DocumentList docs={docs} disabled={locked} onDelete={deleteDoc} onRetry={retryDoc} onReindex={reindexDoc} selectedIds={selectedDocIds} onToggle={toggleDocument} />
-
-
         <div className="history-heading">
           <span>Recent</span><span className="history-count">{threads.length}</span>
         </div>
@@ -549,6 +547,12 @@ function WorkspaceApp() {
             else setSidebarCollapsed(value => !value);
           }}>{sidebarCollapsed ? <Menu size={19} /> : <PanelLeftClose size={19} />}</button>
           <div className="topbar-right">
+            {threadId && <details className="chat-documents-menu">
+              <summary aria-label={`View documents in this chat (${docs.length})`} title="Documents in this chat"><Files size={16}/><span>Documents</span><b>{docs.length}</b></summary>
+              <div className="chat-documents-popover">
+                {docs.length ? <DocumentList docs={docs} disabled={locked} onDelete={deleteDoc} onRetry={retryDoc} onReindex={reindexDoc} selectedIds={selectedDocIds} onToggle={toggleDocument} title="Files in this chat" /> : <p className="chat-documents-empty">No documents have been uploaded to this chat.</p>}
+              </div>
+            </details>}
             <div className="assistant-provider" aria-label="AI assistant using Groq">
               <span className="status-dot" aria-hidden="true" />
               <span>AI assistant</span>
