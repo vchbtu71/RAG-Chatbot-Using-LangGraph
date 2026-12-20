@@ -1,0 +1,30 @@
+[run]
+branch = True
+source =
+    api
+    assistant_tools
+    document_index
+    jobs
+    langgraph_rag_backend
+    observability
+    workspace
+    evaluation
+omit =
+    */tests/*
+    */.venv/*
+    */.uv-cache/*
+    */site-packages/*
+    */__pycache__/*
+    */benchmark_cases.py
+    */benchmark.py
+    */benchmarking.py
+    */datasets/*
+    */reports/*
+
+[report]
+show_missing = True
+skip_covered = False
+exclude_lines =
+    pragma: no cover
+    if TYPE_CHECKING:
+    raise NotImplementedError

@@ -122,14 +122,34 @@ def rows(sql, params=()):
 
 
 def doc_list(thread):
+    expire_failed_originals(thread)
     with db() as conn:
         conn.execute("""UPDATE docs SET status='failed',error='Indexing timed out. Retry this document.'
             WHERE thread=? AND status IN ('queued','indexing') AND created<?""",(thread,time.time()-1800))
     model=os.getenv("RETRIEVAL_DENSE_MODEL","BAAI/bge-small-en-v1.5").strip()
-    documents=rows("SELECT id,filename,status,pages,chunks,error,vector_version,embedding_model FROM docs WHERE thread=? ORDER BY created", (thread,))
+    documents=rows("SELECT id,filename,status,pages,chunks,error,vector_version,embedding_model,"
+                   "original IS NOT NULL AS original_available,LENGTH(original) AS size_bytes "
+                   "FROM docs WHERE thread=? ORDER BY created", (thread,))
     for document in documents:
         document["needs_reindex"]=(document["vector_version"]<2 or document["embedding_model"]!=model)
     return documents
+
+
+def expire_failed_originals(thread=None):
+    """Bound retained source bytes for failed documents; ready files remain for private preview."""
+    try:
+        days = int(os.getenv("DOCUMENT_RETRY_RETENTION_DAYS", "7"))
+    except (TypeError, ValueError):
+        days = 7
+    days = min(90, max(1, days))
+    cutoff = time.time() - days * 86400
+    with db() as conn:
+        if thread:
+            conn.execute("UPDATE docs SET original=NULL WHERE thread=? AND status='failed' "
+                         "AND original IS NOT NULL AND created<?", (thread,cutoff))
+        else:
+            conn.execute("UPDATE docs SET original=NULL WHERE status='failed' "
+                         "AND original IS NOT NULL AND created<?", (cutoff,))
 
 
 def digest(value):

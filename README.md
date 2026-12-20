@@ -9,7 +9,7 @@ ContextIQ is an adaptive document research assistant. Upload several documents, 
 3. Start the API with `uv run uvicorn api:app --host 127.0.0.1 --port 8000 --no-access-log`.
 4. In `frontend`, run `npm ci` and `npm run dev`. Open the URL Vite prints. To serve the compiled UI directly from FastAPI, run `npm run build` and open port 8000.
 
-The first upload downloads the BGE-small dense model. The default deterministic hashed-token sparse encoder needs no model download; set `RETRIEVAL_SPARSE_MODEL=Qdrant/bm25` to opt into Qdrant FastEmbed's BM25 encoder. The first advanced search downloads the configured 80 MB MiniLM cross-encoder. Configure `FASTEMBED_CACHE_PATH` to reuse downloads. Install Tesseract with English language data to index images and scanned pages locally.
+The first upload downloads the BGE-small dense model. The default deterministic hashed-token sparse encoder needs no model download; set `RETRIEVAL_SPARSE_MODEL=Qdrant/bm25` to opt into Qdrant FastEmbed's BM25 encoder. The first advanced search downloads the configured 80 MB MiniLM cross-encoder. Configure `FASTEMBED_CACHE_PATH` to reuse downloads. Install Tesseract with the configured language data to index images and scanned pages; set `TESSERACT_CMD`, `TESSDATA_PREFIX`, and `TESSERACT_LANG` when it is not available on `PATH`. Render's native runtime currently does not include Tesseract, so hosted OCR requires a runtime that provisions the executable and trained data. This repository does not add Docker.
 
 ## Use the workspace
 
@@ -116,6 +116,10 @@ Import the repository's `frontend` directory as the Vercel project root. `fronte
 
 Copy `.env.example` to `.env` for local development and keep it untracked. At minimum, configure `GROQ_API_KEY` for answer generation. Configure `QDRANT_URL` and `QDRANT_API_KEY` for remote vector storage, `DATABASE_URL` for durable PostgreSQL workspace data, and `TAVILY_API_KEY` for web search and page ingestion. Frontend builds use `VITE_API_URL`; never put server credentials in frontend variables. See `.env.example`, `frontend/.env.example`, and `render.yaml` for supported options. Production requires `APP_ENV=production`, `DATABASE_URL`, and HTTPS-only frontend origins. Keep credentials in hosting environment settings, not source control.
 
+## Testing
+
+Local backend/frontend test commands, coverage results, integration-test safety notes and a manual browser checklist are in [docs/TESTING.md](docs/TESTING.md).
+
 ## Demo workflow
 
 1. Open the deployed Vercel app and wait for backend readiness if the free Render service is waking.
@@ -131,7 +135,8 @@ Copy `.env.example` to `.env` for local development and keep it untracked. At mi
 - PDF parsing and indexing latency varies with page count, scan content, provider latency, and free-tier CPU/RAM. The frontend shows indeterminate progress when the backend does not expose measurable stage progress; it does not claim estimated percentages.
 - Local embedding batch measurements are not proof of Qdrant Cloud or complete ingestion performance. Keep low-memory batch size 1 on constrained deployment until representative production measurements justify a change.
 - Render free-tier cold starts can take a minute or longer. In-process indexing jobs may be interrupted by restarts; durable Celery processing needs a separately provisioned worker and durable shared storage.
-- OCR requires Tesseract and language data to be installed. OCR and advanced extraction can be unavailable in a minimal hosting image. Docling is not installed in the current dependency set; existing PyMuPDF, office, image, OCR, and table paths remain as implemented.
+- OCR requires a Tesseract executable plus the configured trained data (`TESSERACT_LANG`, default `eng`). OCR checks configured Windows/Linux executable paths and reports missing language data rather than inventing extracted text. Render native instances do not include Tesseract, and an officially supported no-Docker native installation is not configured here; image/scanned-PDF OCR remains unavailable in the current hosted runtime until its environment supplies Tesseract. Docling is not installed in the current dependency set; existing PyMuPDF, office, image, OCR, and table paths remain as implemented.
+- See [docs/OCR_AND_RETRY.md](docs/OCR_AND_RETRY.md) for OCR environment variables, retry versus re-upload behavior, and verification limits.
 - Live browser end-to-end verification and a current hosted cold-start benchmark are not part of this repository's automated test suite.
 
 ## Future scope

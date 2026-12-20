@@ -1,0 +1,214 @@
+import React from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { BackendReadinessGate, WorkspaceApp } from "../src/App.jsx";
+import BenchmarkDashboard from "../src/evaluation/components/BenchmarkDashboard.jsx";
+
+const { apiMock, initializeSessionMock, streamAnswerMock, getLatestBenchmarkMock, downloadCsvMock } = vi.hoisted(() => ({
+  apiMock: vi.fn(),
+  initializeSessionMock: vi.fn(),
+  streamAnswerMock: vi.fn(),
+  getLatestBenchmarkMock: vi.fn(),
+  downloadCsvMock: vi.fn(),
+}));
+
+vi.mock("../src/client.js", () => ({
+  api: apiMock,
+  API_URL: "",
+  initializeSession: initializeSessionMock,
+  jsonBody: (body, method = "POST") => ({ method, body: JSON.stringify(body) }),
+  streamAnswer: streamAnswerMock,
+}));
+
+vi.mock("../src/evaluation/evaluationApi.js", () => ({
+  getLatestBenchmark: getLatestBenchmarkMock,
+  downloadBenchmarkCsv: downloadCsvMock,
+}));
+
+let threadMessages;
+let threadDocs;
+
+function setWorkspaceMocks() {
+  initializeSessionMock.mockResolvedValue(undefined);
+  streamAnswerMock.mockResolvedValue({ answer: "Updated answer [1].", answer_id: "answer-next", grounding_valid: true, sources: [] });
+  apiMock.mockImplementation(async (path, options = {}) => {
+    if (path === "/profile") return { models: ["test-model"] };
+    if (path === "/threads" && options.method === "POST") return { id: "thread-test", title: "New chat" };
+    if (path === "/threads") return [{ id: "thread-test", title: "Test conversation" }];
+    if (path === "/threads/thread-test" && options.method === "DELETE") return { deleted: true };
+    if (path === "/threads/thread-test") return { id: "thread-test", messages: threadMessages, documents: threadDocs };
+    if (path === "/threads/thread-test/documents" && options.method === "POST") return { accepted: true };
+    if (path === "/threads/thread-test/documents") return threadDocs;
+    if (path.startsWith("/threads/thread-test/documents/") && options.method === "DELETE") {
+      const id = path.split("/").at(-1);
+      threadDocs = threadDocs.filter(doc => doc.id !== id);
+      return { deleted: true };
+    }
+    if (path === "/threads/thread-test/feedback/answer-1") return { saved: true };
+    throw new Error(`Unexpected mocked API call: ${path} ${options.method || "GET"}`);
+  });
+}
+
+function openWorkspace({ messages = [], documents = [] } = {}) {
+  threadMessages = messages;
+  threadDocs = documents;
+  sessionStorage.setItem("nova-thread-id", "thread-test");
+  render(<WorkspaceApp />);
+  return screen.findByRole("textbox", { name: "Message ContextIQ" });
+}
+
+describe("critical ContextIQ workspace journeys", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setWorkspaceMocks();
+  });
+
+  it("dismisses the wake-up screen when readiness changes to ready", async () => {
+    let resolveRecovery;
+    const jsonResponse = (status, body) => ({ ok: status === 200, json: async () => body });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(503, { status: "initializing", checks: {} }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveRecovery = resolve; }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<BackendReadinessGate />);
+    expect(await screen.findByRole("heading", { name: "Preparing your AI workspace" })).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await act(async () => resolveRecovery(jsonResponse(200, { status: "ready", checks: { database: "ready" } })));
+    expect(await screen.findByRole("textbox", { name: "Message ContextIQ" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Preparing your AI workspace" })).not.toBeInTheDocument();
+  });
+
+  it("shows the uploaded PDF processing status while keeping the composer available", async () => {
+    threadDocs = [{ id: "doc-queued", filename: "guide.pdf", status: "queued", pages: 0, chunks: 0 }];
+    apiMock.mockImplementation(async (path, options = {}) => {
+      if (path === "/profile") return { models: ["test-model"] };
+      if (path === "/threads" && options.method === "POST") return { id: "thread-test", title: "New chat" };
+      if (path === "/threads") return [{ id: "thread-test", title: "New chat" }];
+      if (path === "/threads/thread-test/documents" && options.method === "POST") return { accepted: true };
+      if (path === "/threads/thread-test/documents") return threadDocs;
+      throw new Error(`Unexpected mocked API call: ${path}`);
+    });
+    render(<WorkspaceApp />);
+    await screen.findByRole("textbox", { name: "Message ContextIQ" });
+    const file = new File(["pdf fixture"], "guide.pdf", { type: "application/pdf" });
+    fireEvent.change(screen.getByLabelText("Attach documents"), { target: { files: [file] } });
+    expect(await screen.findByText(/Queued/, { selector: ".processing-head span" })).toBeInTheDocument();
+    const composer = screen.getByRole("textbox", { name: "Message ContextIQ" });
+    expect(composer).toBeEnabled();
+    fireEvent.change(composer, { target: { value: "What is in this PDF?" } });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  });
+
+  it("copies an assistant response using the clipboard", async () => {
+    await openWorkspace({ messages: [{ role: "assistant", content: "A grounded answer.", answer_id: "answer-1", sources: [], grounding_valid: true }] });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    fireEvent.click(screen.getByRole("button", { name: "Copy answer" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("A grounded answer."));
+  });
+
+  it("regenerates the latest response without duplicating its user message", async () => {
+    await openWorkspace({ messages: [
+      { role: "user", content: "Explain the document." },
+      { role: "assistant", content: "Previous answer.", answer_id: "answer-1", sources: [], grounding_valid: true },
+    ] });
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate answer" }));
+    await screen.findByText("Updated answer [1].");
+    expect(document.querySelectorAll(".message-row.user")).toHaveLength(1);
+    expect(streamAnswerMock.mock.calls[0][1]).toMatchObject({ message: "Explain the document.", regenerate: true });
+  });
+
+  it("stops a streamed response and restores the unsent question", async () => {
+    await openWorkspace();
+    streamAnswerMock.mockImplementation((_path, _data, _event, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+    }));
+    const input = screen.getByRole("textbox", { name: "Message ContextIQ" });
+    fireEvent.change(input, { target: { value: "Please explain this." } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop response" }));
+    await waitFor(() => expect(input).toHaveValue("Please explain this."));
+    expect(document.querySelectorAll(".message-row.user")).toHaveLength(0);
+  });
+
+  it("limits retrieval to selected documents and deletes a document from this conversation", async () => {
+    await openWorkspace({ documents: [
+      { id: "doc-a", filename: "alpha.pdf", status: "ready", pages: 2, chunks: 3 },
+      { id: "doc-b", filename: "beta.pdf", status: "ready", pages: 3, chunks: 4 },
+    ] });
+    window.confirm = vi.fn(() => true);
+    fireEvent.click(document.querySelector(".chat-documents-menu > summary"));
+    const first = screen.getByRole("checkbox", { name: "Use alpha.pdf for retrieval" });
+    fireEvent.click(first);
+    fireEvent.click(screen.getByRole("button", { name: "Delete alpha.pdf" }));
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith("/threads/thread-test/documents/doc-a", expect.objectContaining({ method: "DELETE" })));
+    const input = screen.getByRole("textbox", { name: "Message ContextIQ" });
+    fireEvent.change(input, { target: { value: "According to the uploaded reports, what changed?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(streamAnswerMock).toHaveBeenCalled());
+    expect(streamAnswerMock.mock.calls[0][1].document_ids).toEqual(["doc-b"]);
+  });
+
+  it("offers a re-upload action when a failed document has no retained original", async () => {
+    const missing = { id: "doc-missing", filename: "scan.png", status: "failed", error: "Original unavailable", original_available: false };
+    threadDocs = [missing];
+    apiMock.mockImplementation(async (path, options = {}) => {
+      if (path === "/profile") return { models: ["test-model"] };
+      if (path === "/threads" && options.method === "POST") return { id: "thread-test", title: "New chat" };
+      if (path === "/threads") return [{ id: "thread-test", title: "Test conversation" }];
+      if (path === "/threads/thread-test") return { id: "thread-test", messages: [], documents: threadDocs };
+      if (path === "/threads/thread-test/documents") return threadDocs;
+      if (path === "/threads/thread-test/documents/doc-missing/reupload") {
+        threadDocs = [{ ...missing, filename: "scan.png", status: "queued", original_available: true }];
+        return { id: "doc-missing", filename: "scan.png", status: "queued" };
+      }
+      throw new Error(`Unexpected mocked API call: ${path} ${options.method || "GET"}`);
+    });
+    await openWorkspace({ documents: [missing] });
+    fireEvent.click(await screen.findByRole("button", { name: "Re-upload" }));
+    const image = new File(["image"], "scan.png", { type: "image/png" });
+    fireEvent.change(screen.getByLabelText("Attach documents"), { target: { files: [image] } });
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith(
+      "/threads/thread-test/documents/doc-missing/reupload", expect.objectContaining({ method: "POST", body: expect.any(FormData) })
+    ));
+    expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
+  });
+});
+
+describe("evaluation dashboard controls", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getLatestBenchmarkMock.mockResolvedValue({
+      run_id: "run-12345678",
+      created_at: "2026-12-21T00:00:00Z",
+      dataset_version: "v1",
+      summary: {
+        dense: { recall_at_5: 0.5, mrr_at_5: 0.4, judge_metrics: {} },
+        hybrid_rrf: { recall_at_5: 0.8, mrr_at_5: 0.7, judge_metrics: {} },
+      },
+      queries: [
+        { pipeline: "dense", case_id: "dense-case", question: "dense question", contexts: [] },
+        { pipeline: "hybrid_rrf", case_id: "hybrid-case", question: "hybrid question", contexts: [] },
+      ],
+    });
+    downloadCsvMock.mockResolvedValue(new Blob(["pipeline,case_id\ndense,dense-case"], { type: "text/csv" }));
+  });
+
+  it("filters configurations and exposes JSON and CSV exports for the selected report", async () => {
+    const created = [];
+    URL.createObjectURL = vi.fn(blob => { created.push(blob); return "blob:test"; });
+    URL.revokeObjectURL = vi.fn();
+    HTMLAnchorElement.prototype.click = vi.fn();
+    render(<BenchmarkDashboard />);
+    await screen.findByText("dense-case", { exact: false }).catch(() => {});
+    const filter = await screen.findByLabelText("Filter benchmark configuration");
+    fireEvent.change(filter, { target: { value: "hybrid_rrf" } });
+    expect(screen.getByRole("row", { name: /Hybrid \+ RRF/ })).toBeInTheDocument();
+    expect(screen.queryByRole("row", { name: /Dense baseline/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Export benchmark JSON" }));
+    await waitFor(async () => expect(JSON.parse(await created.at(-1).text()).queries).toHaveLength(1));
+    expect(JSON.parse(await created.at(-1).text()).queries[0].pipeline).toBe("hybrid_rrf");
+    fireEvent.click(screen.getByRole("button", { name: "Export benchmark CSV" }));
+    await waitFor(async () => expect(await created.at(-1).text()).toContain("hybrid-case"));
+  });
+});

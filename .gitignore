@@ -20,3 +20,5 @@ chatbot.db-wal
 evaluation.db*
 .data/
 .uv-cache/
+.coverage
+htmlcov/

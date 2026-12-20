@@ -43,7 +43,7 @@ from evaluation.schemas import RetrievedContext
 from groq import RateLimitError
 from langgraph_rag_backend import MODELS, RESUME, agent_config, chatbot
 from workspace import (check_owner, db, doc_list, initialize, limit, own_thread, password_hash,
-                       principal, revoke_session, rows, thread_lease, token, thread_owner)
+                       expire_failed_originals, principal, revoke_session, rows, thread_lease, token, thread_owner)
 
 from observability import ExecutionTrace, operational
 from langsmith import tracing_context
@@ -355,11 +355,8 @@ def documents(thread_id: str):
 
 
 def enqueue(thread, filename, data, background, *, synchronous=False):
-    if not data or len(data)>MAX_BYTES:
-        raise HTTPException(413,"Choose a nonempty file of at most 25 MB.")
+    validate_upload(filename,data)
     filename = sanitize_filename(filename)
-    if Path(filename).suffix.lower() == ".pdf" and b"%PDF-" not in data[:1024]:
-        raise HTTPException(415,"The uploaded file is not a valid PDF.")
     id_ = str(uuid4())
     with thread_lease(thread), db() as conn:
         conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) VALUES (?,?,?,'queued',?,?)",
@@ -369,6 +366,16 @@ def enqueue(thread, filename, data, background, *, synchronous=False):
     else:
         dispatch_index(id_,background)
     return {"id":id_,"filename":filename,"status":"queued"}
+
+
+def validate_upload(filename,data):
+    if not data or len(data)>MAX_BYTES:
+        raise HTTPException(413,"Choose a nonempty file of at most 25 MB.")
+    suffix=Path(sanitize_filename(filename)).suffix.lower()
+    if suffix not in SUFFIXES:
+        raise HTTPException(415,"Unsupported document format.")
+    if suffix==".pdf" and b"%PDF-" not in data[:1024]:
+        raise HTTPException(415,"The uploaded file is not a valid PDF.")
 
 
 def dispatch_index(id_, background):
@@ -394,13 +401,45 @@ def sanitize_filename(filename):
 @private.post("/documents/{doc_id}/retry",status_code=202)
 def retry_document(thread_id: str, doc_id: str, background: BackgroundTasks, uid=Depends(principal)):
     limit("upload:"+uid,12)
+    expire_failed_originals(thread_id)
     with thread_lease(thread_id), db() as conn:
+        current = conn.execute("SELECT status,original IS NOT NULL AS original_available FROM docs WHERE id=? AND thread=?",
+                               (doc_id,thread_id)).fetchone()
+        if not current:
+            raise HTTPException(404,"Document not found.")
+        if current["status"] != "failed":
+            raise HTTPException(409,"Only failed documents can be retried.")
+        if not current["original_available"]:
+            raise HTTPException(409,"The original upload is unavailable. Re-upload this document.")
         result = conn.execute("""UPDATE docs SET status='queued',created=?,error=NULL WHERE id=? AND thread=?
             AND status='failed' AND original IS NOT NULL RETURNING id""",(time.time(),doc_id,thread_id)).fetchone()
-    if not result:
-        raise HTTPException(404,"Retriable document unavailable.")
+        if not result:
+            raise HTTPException(409,"Document state changed. Refresh the document list and try again.")
     dispatch_index(doc_id,background)
     return {"id":doc_id,"status":"queued"}
+
+
+@private.post("/documents/{doc_id}/reupload",status_code=202)
+async def reupload_document(thread_id: str, doc_id: str, background: BackgroundTasks,
+                            file: UploadFile=File(...), uid=Depends(principal)):
+    limit("upload:"+uid,12)
+    filename=sanitize_filename(file.filename)
+    data=await file.read(MAX_BYTES+1)
+    validate_upload(filename,data)
+    with thread_lease(thread_id), db() as conn:
+        current=conn.execute("SELECT status,original IS NOT NULL AS original_available FROM docs WHERE id=? AND thread=?",
+                             (doc_id,thread_id)).fetchone()
+        if not current:
+            raise HTTPException(404,"Document not found.")
+        if current["status"] != "failed" or current["original_available"]:
+            raise HTTPException(409,"This document does not need re-uploading.")
+        result=conn.execute("""UPDATE docs SET filename=?,original=?,status='queued',created=?,error=NULL
+            WHERE id=? AND thread=? AND status='failed' AND original IS NULL RETURNING id""",
+            (filename,data,time.time(),doc_id,thread_id)).fetchone()
+        if not result:
+            raise HTTPException(409,"Document state changed. Refresh the document list and try again.")
+    dispatch_index(doc_id,background)
+    return {"id":doc_id,"filename":filename,"status":"queued"}
 
 
 @private.post("/documents/{doc_id}/reindex",status_code=202)

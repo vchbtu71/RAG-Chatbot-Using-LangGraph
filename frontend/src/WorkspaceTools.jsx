@@ -82,14 +82,16 @@ export function AnswerActions({ answerId, threadId, content, onCopy, onRegenerat
   </div>;
 }
 
-export function DocumentList({ docs, disabled, onDelete, onRetry, onReindex, selectedIds, onToggle, title = "Documents" }) {
+export function DocumentList({ docs, disabled, onDelete, onRetry, onReupload, onReindex, selectedIds, onToggle, title = "Documents" }) {
   if (!docs.length) return null;
   const sizeLabel = (bytes) => Number.isFinite(bytes) && bytes >= 0
     ? `${(bytes / 1024 / 1024).toFixed(2)} MB · ` : "";
   return <details className="side-tool" open><summary>{title} ({docs.length})</summary>
     {docs.map(d => <div className={`doc-row ${d.status === "ready" ? "doc-ready" : `doc-${d.status}`}`} key={d.id}>{d.status === "ready" && <input type="checkbox" aria-label={"Use "+d.filename+" for retrieval"} checked={selectedIds == null || selectedIds.includes(d.id)} disabled={disabled} onChange={() => onToggle(d.id)} />}<div><strong>{d.filename}</strong>
       <small>{sizeLabel(d.size_bytes ?? d.file_size)}{d.status === "ready" ? "Ready · "+d.pages+" pages · "+d.chunks+" passages"+(d.needs_reindex ? " · migration required" : " · hybrid index") : d.status}{d.error && " · "+d.error}</small></div>
-      {d.status === "failed" && <button disabled={disabled} onClick={() => onRetry(d.id)}>Retry</button>}
+      {d.status === "failed" && (d.original_available === false
+        ? <button disabled={disabled} onClick={() => onReupload(d.id)}>Re-upload</button>
+        : <button disabled={disabled} onClick={() => onRetry(d.id)}>Retry</button>)}
       {d.status === "ready" && d.needs_reindex && <button disabled={disabled} onClick={() => onReindex(d.id)}>Reindex</button>}
       <button disabled={disabled || d.status === "indexing"} aria-label={"Delete "+d.filename}
         onClick={() => { if (window.confirm("Delete "+d.filename+" from this conversation?")) onDelete(d.id); }}>×</button></div>)}

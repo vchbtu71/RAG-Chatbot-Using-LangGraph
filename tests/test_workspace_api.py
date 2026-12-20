@@ -155,6 +155,82 @@ class WorkspaceApiTests(unittest.TestCase):
         safe = api.sanitize_filename("..\\report:<2026>.pdf")
         self.assertEqual(safe,"report2026.pdf")
 
+    def test_failed_document_retry_keeps_original_and_reuses_record(self):
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,error,original,created) "
+                         "VALUES ('retry-doc',?,?,'failed',?,?,?)",
+                         (self.thread,"scan.png","OCR unavailable",b"original image",time.time()))
+        with patch("api.dispatch_index") as dispatch:
+            response = self.client.post(self.base+"/documents/retry-doc/retry",headers=self.owner)
+        self.assertEqual(response.status_code,202,response.text)
+        self.assertEqual(response.json(),{"id":"retry-doc","status":"queued"})
+        dispatch.assert_called_once_with("retry-doc",unittest.mock.ANY)
+        with db() as conn:
+            row = conn.execute("SELECT status,original,error FROM docs WHERE id='retry-doc'").fetchone()
+            self.assertEqual(row["status"],"queued")
+            self.assertEqual(bytes(row["original"]),b"original image")
+            self.assertIsNone(row["error"])
+            self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM docs WHERE thread=?",(self.thread,)).fetchone()["n"],1)
+        self.assertEqual(self.client.post(self.base+"/documents/retry-doc/retry",headers=self.visitor).status_code,404)
+
+    def test_successful_retry_finishes_ready_with_same_document(self):
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,error,original,created) "
+                         "VALUES ('ready-retry',?,?,'failed',?,?,?)",
+                         (self.thread,"notes.txt","temporary indexing failure",b"retry content",time.time()))
+
+        def finish_index(doc_id):
+            with db() as conn:
+                conn.execute("UPDATE docs SET status='ready',pages=1,chunks=1,error=NULL WHERE id=?",(doc_id,))
+
+        with patch("api.index_document",side_effect=finish_index):
+            response = self.client.post(self.base+"/documents/ready-retry/retry",headers=self.owner)
+        self.assertEqual(response.status_code,202,response.text)
+        docs = self.client.get(self.base+"/documents",headers=self.owner).json()
+        self.assertEqual(len(docs),1)
+        self.assertEqual((docs[0]["id"],docs[0]["status"],docs[0]["chunks"]),("ready-retry","ready",1))
+
+    def test_failed_document_original_expires_after_configured_retry_window(self):
+        old_time = time.time() - 3 * 86400
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,error,original,created) "
+                         "VALUES ('expired-original',?,?,'failed',?,?,?)",
+                         (self.thread,"old.png","failure",b"old image",old_time))
+        with patch.dict(os.environ,{"DOCUMENT_RETRY_RETENTION_DAYS":"2"}):
+            documents = self.client.get(self.base+"/documents",headers=self.owner).json()
+            self.assertFalse(documents[0]["original_available"])
+            retry = self.client.post(self.base+"/documents/expired-original/retry",headers=self.owner)
+        self.assertEqual(retry.status_code,409)
+        self.assertIn("Re-upload",retry.json()["detail"])
+
+    def test_missing_original_offers_reupload_and_reuses_document_id(self):
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,error,original,created) "
+                         "VALUES ('missing-original',?,?,'failed',?,NULL,0)",
+                         (self.thread,"old.png","original missing"))
+        status = self.client.get(self.base+"/documents",headers=self.owner)
+        self.assertEqual(status.json()[0]["original_available"],False)
+        unavailable = self.client.post(self.base+"/documents/missing-original/retry",headers=self.owner)
+        self.assertEqual(unavailable.status_code,409)
+        self.assertIn("Re-upload",unavailable.json()["detail"])
+        denied = self.client.post(self.base+"/documents/missing-original/reupload",headers=self.visitor,
+                                  files={"file":("replacement.png",b"image","image/png")})
+        self.assertEqual(denied.status_code,404)
+
+        replacement = b"\x89PNG\r\n\x1a\nnew image content"
+        with patch("api.dispatch_index") as dispatch:
+            accepted = self.client.post(self.base+"/documents/missing-original/reupload",headers=self.owner,
+                                        files={"file":("replacement.png",replacement,"image/png")})
+        self.assertEqual(accepted.status_code,202,accepted.text)
+        self.assertEqual(accepted.json()["id"],"missing-original")
+        dispatch.assert_called_once_with("missing-original",unittest.mock.ANY)
+        with db() as conn:
+            row = conn.execute("SELECT filename,status,original FROM docs WHERE id='missing-original'").fetchone()
+            self.assertEqual(row["filename"],"replacement.png")
+            self.assertEqual(row["status"],"queued")
+            self.assertEqual(bytes(row["original"]),replacement)
+            self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM docs WHERE thread=?",(self.thread,)).fetchone()["n"],1)
+
     def test_vector_delete_failure_is_sanitized_and_can_be_retried(self):
         with db() as conn:
             conn.execute("INSERT INTO docs(id,thread,filename,status) VALUES (?,?,?,'ready')",

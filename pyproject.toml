@@ -35,4 +35,11 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.3,<9"]
+dev = [
+    "pytest>=8.3,<9",
+    "pytest-cov>=6,<8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["postgres: requires a disposable PostgreSQL test database"]

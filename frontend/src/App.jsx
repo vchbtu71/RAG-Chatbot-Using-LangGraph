@@ -180,10 +180,12 @@ function WorkspaceApp() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [fileInputKey, setFileInputKey] = useState(0);
+  const [reuploadTargetId, setReuploadTargetId] = useState(null);
   const [theme, setTheme] = useState(() => localStorage.getItem("nova-theme") || "crimson");
   const [themeOpen, setThemeOpen] = useState(false);
   const bottomRef = useRef(null);
   const textareaRef = useRef(null);
+  const fileInputRef = useRef(null);
   const themeMenuRef = useRef(null);
 
   useEffect(() => {
@@ -221,7 +223,7 @@ function WorkspaceApp() {
   useEffect(() => {
     setUploadItems(items => items.map(item => {
       if (["ready", "failed"].includes(item.status)) return item;
-      const doc = docs.find(entry => entry.filename === item.name);
+      const doc = docs.find(entry => entry.id === item.docId) || docs.find(entry => entry.filename === item.name);
       if (doc?.status === "ready") return {...item,status:"ready",completedAt:Date.now()};
       if (doc?.status === "failed") return {...item,status:"failed",error:doc.error,completedAt:Date.now()};
       if (doc?.status === "indexing" || doc?.status === "queued") return {...item,status:doc.status,docId:doc.id};
@@ -329,9 +331,10 @@ function WorkspaceApp() {
     let id;
     try {
       id = await ensureThread();
-      for (const file of files) {
+      for (const [index,file] of files.entries()) {
         const form = new FormData(); form.append("file",file);
-        await api("/threads/"+id+"/documents",{method:"POST",body:form});
+        const accepted = await api("/threads/"+id+"/documents",{method:"POST",body:form});
+        local[index].docId = accepted.id;
       }
       setUploadItems(local.map(item => ({...item,status:"queued"})));
       return true;
@@ -356,6 +359,28 @@ function WorkspaceApp() {
       await api("/threads/"+threadId+"/documents/"+id+"/retry",{method:"POST"});
       setDocs(await api("/threads/"+threadId+"/documents"));
     } catch(e) {setError(e.message);}
+  }
+
+  function chooseReplacement(id) {
+    setReuploadTargetId(id);
+    fileInputRef.current?.click();
+  }
+
+  async function reuploadDoc(id, file) {
+    setUploading(true); setError("");
+    const local = {name:file.name,size:file.size,started:Date.now(),status:"uploading",docId:id};
+    setUploadItems([local]); setUploadClock(Date.now());
+    try {
+      const form = new FormData(); form.append("file",file);
+      const accepted = await api("/threads/"+threadId+"/documents/"+id+"/reupload",{method:"POST",body:form});
+      setUploadItems([{...local,docId:accepted.id,status:"queued"}]);
+    } catch(e) {
+      setUploadItems([{...local,status:"failed",error:e.message}]); setError(e.message);
+    } finally {
+      try { setDocs(await api("/threads/"+threadId+"/documents")); }
+      catch(e) {setError(e.message);}
+      setUploading(false); setReuploadTargetId(null); setFileInputKey(k=>k+1);
+    }
   }
 
   async function reindexDoc(id) {
@@ -550,7 +575,7 @@ function WorkspaceApp() {
             {threadId && <details className="chat-documents-menu">
               <summary aria-label={`View documents in this chat (${docs.length})`} title="Documents in this chat"><Files size={16}/><span>Documents</span><b>{docs.length}</b></summary>
               <div className="chat-documents-popover">
-                {docs.length ? <DocumentList docs={docs} disabled={locked} onDelete={deleteDoc} onRetry={retryDoc} onReindex={reindexDoc} selectedIds={selectedDocIds} onToggle={toggleDocument} title="Files in this chat" /> : <p className="chat-documents-empty">No documents have been uploaded to this chat.</p>}
+                {docs.length ? <DocumentList docs={docs} disabled={locked} onDelete={deleteDoc} onRetry={retryDoc} onReupload={chooseReplacement} onReindex={reindexDoc} selectedIds={selectedDocIds} onToggle={toggleDocument} title="Files in this chat" /> : <p className="chat-documents-empty">No documents have been uploaded to this chat.</p>}
               </div>
             </details>}
             <div className="assistant-provider" aria-label="AI assistant using Groq">
@@ -641,11 +666,13 @@ function WorkspaceApp() {
         <div className="composer-area">
           {busy && <button className="stream-stop" type="button" onClick={stopStream}><Square size={13}/>Stop response</button>}
           {uploadItems.map((item, index) => {
-            const doc = docs.find(entry => entry.filename === item.name);
+            const doc = docs.find(entry => entry.id === item.docId) || docs.find(entry => entry.filename === item.name);
             const stage = item.status === "failed" || doc?.status === "failed" ? "Failed" : item.status === "ready" || doc?.status === "ready" ? "Ready" : item.status === "uploading" ? "Uploading" : item.status === "indexing" || doc?.status === "indexing" ? "Indexing" : item.status === "queued" || doc?.status === "queued" ? "Queued" : "Accepted; checking status";
             return <article className="processing-card" role="status" key={item.name+index}>
               <div className="processing-head"><FileText size={20}/><div><strong>{item.name}</strong><span>{(item.size/1024/1024).toFixed(2)} MB · {stage}</span></div>
-                {stage === "Failed" && doc?.id && <button type="button" onClick={() => retryDoc(doc.id)}>Retry</button>}
+                {stage === "Failed" && doc?.id && (doc.original_available === false
+                  ? <button type="button" onClick={() => chooseReplacement(doc.id)}>Re-upload</button>
+                  : <button type="button" onClick={() => retryDoc(doc.id)}>Retry</button>)}
                 {uploading && <button type="button" aria-label={"Dismiss "+item.name} onClick={() => setUploadItems(items => items.filter((_,i)=>i!==index))}><X size={17}/></button>}
               </div>
               {stage === "Failed" && <p>{item.error || doc?.error || "Upload or indexing failed."}</p>}
@@ -671,10 +698,17 @@ function WorkspaceApp() {
                   <Paperclip size={16} />
                   <input
                     key={fileInputKey}
+                    ref={fileInputRef}
                     type="file"
                     multiple accept=".pdf,.docx,.xlsx,.csv,.jpg,.jpeg,.png,.webp,.txt,.md,.html,.htm"
                     disabled={locked}
-                    aria-label="Attach documents" onChange={(event) => attach(Array.from(event.target.files || []))}
+                    aria-label="Attach documents" onChange={(event) => {
+                      const files = Array.from(event.target.files || []);
+                      const targetId = reuploadTargetId;
+                      setReuploadTargetId(null);
+                      if (targetId) { if (files[0]) void reuploadDoc(targetId, files[0]); }
+                      else void attach(files);
+                    }}
                   />
                 </label>
                 <span className="composer-hint">Attach documents to compare sources</span>
@@ -715,3 +749,4 @@ function WakeScreen({ state, seconds, onRetry }) {
   </main>;
 }
 export default App;
+export { BackendReadinessGate, WorkspaceApp };

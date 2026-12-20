@@ -1,0 +1,97 @@
+# ContextIQ testing guide
+
+## Local commands
+
+Run the complete backend regression suite from the repository root:
+
+```powershell
+uv run python -m pytest -q -rs
+```
+
+Generate terminal and HTML branch-coverage reports:
+
+```powershell
+uv run python -m pytest -q -rs --cov --cov-report=term-missing --cov-report=html:htmlcov
+```
+
+The generated `htmlcov/index.html` is local output and is ignored by Git. Coverage is scoped by `.coveragerc` to application modules; tests, virtual environments, benchmarks, datasets, reports and generated files are excluded.
+
+Run frontend component and existing Node tests, then build the production app:
+
+```powershell
+cd frontend
+npm.cmd test
+npm.cmd run build
+```
+
+The current component suite uses Vitest, React Testing Library and jsdom. These tests mock API responses and browser APIs; they are not real-browser or end-to-end verification. The existing Node tests continue to exercise the session client.
+
+## Integration and AI evaluation
+
+The ordinary backend suite uses isolated SQLite/local Qdrant test fixtures and mocked external providers. It does not require paid provider calls. The PostgreSQL integration test is opt-in and must only use a disposable database:
+
+```powershell
+$env:PHASE1_TEST_DATABASE_URL = "postgresql://user:password@localhost:5432/contextiq_test"
+uv run python -m pytest -q tests/test_phase1_postgres.py
+Remove-Item Env:PHASE1_TEST_DATABASE_URL
+```
+
+Never point this variable at a production database. Redis outage/fallback behavior is covered by unit-level mocks where available; live Redis, Celery worker restart recovery, and hosted PostgreSQL recovery require isolated services and are not established by the default suite.
+
+RAGAS benchmarking is separate from deterministic software tests. Use the evaluation and benchmark instructions in [PERFORMANCE_OPTIMIZATION.md](PERFORMANCE_OPTIMIZATION.md) and the evaluation documentation; provider-backed evaluation may require credentials and incur usage costs. Do not interpret a small diagnostic evaluation as a quality benchmark.
+
+## Current measured verification
+
+Run recorded on December 21, 2026, after adding the tests described below:
+
+- Backend command: `uv run python -m pytest -q -rs --cov --cov-report=term-missing --cov-report=html:htmlcov`
+- Backend result: **130 passed, 1 skipped, 0 failed**, 4 warnings, 116.20 seconds; exit code 0.
+- Skipped test: `tests/test_phase1_postgres.py:32`, because a disposable PostgreSQL service was not configured.
+- Backend application coverage: **77%** statement/branch combined report (2,494 statements, 492 missed; 688 branches, 163 partial branches). This is the measured overall value from the configured report.
+- Frontend command: `npm.cmd test`; **10 passed, 0 failed** (7 Vitest component tests and 3 Node tests); exit code 0.
+- Production build: `npm.cmd run build`; **passed**, Vite 8.4.0, 1.61 seconds; exit code 0.
+- No standalone lint script is configured, so no lint command was run.
+
+Coverage highlights and remaining critical gaps:
+
+| Module | Coverage |
+| --- | ---: |
+| `api.py` | 70% |
+| `assistant_tools.py` | 93% |
+| `document_index.py` | 67% |
+| `langgraph_rag_backend.py` | 84% |
+| `observability.py` | 79% |
+| `workspace.py` | 78% |
+| `evaluation/ragas_evaluator.py` | 70% |
+| `evaluation/evaluation_service.py` | 83% |
+
+The largest remaining gaps are branches for deployment-specific API startup and dependency failures, document extraction/indexing error paths, optional provider and evaluator failures, and live service interactions. The overall percentage is a diagnostic aid, not a security or production-readiness guarantee.
+
+## Added focused regression coverage
+
+The existing backend suite was extended rather than replaced:
+
+- Retrieved document prompt-injection text is treated as untrusted evidence.
+- Invalid tool arguments and citation IDs are rejected.
+- Calculator success and safe failure, missing/invalid/failing web search, and missing/successful/failing stock provider paths.
+- Celery task acknowledgement/prefetch reliability configuration and dispatch to the existing indexer, with mocked Redis/task execution.
+- Existing workspace integration cases already cover cross-workspace upload/preview access, owner-scoped retrieval/deletion, citation persistence, invalid PDF uploads, and no-ready-document abstention. Existing Agentic RAG tests cover bounded grounding retries, failure/abstention, provider tool failures, and citation validation.
+
+Frontend behavioral tests cover readiness-screen dismissal, queued PDF status with an enabled composer, copy response, regeneration without a duplicate user message, stop-response draft/history behavior, document selection/deletion, and evaluation filtering/export controls. API calls and browser clipboard are mocked.
+
+## Manual browser release checklist
+
+These checks need a running local or staging application and are not claimed as automated browser verification:
+
+1. Open a warm backend and confirm the wake-up screen dismisses; repeat with a controlled unavailable/initializing readiness response and recover through retry.
+2. Upload a normal PDF; confirm file name/status/progress remain visible through indexing and that the composer and send control remain usable.
+3. Select one of multiple ready documents, ask a grounded question, and confirm the response cites the selected document name and page. Deselect/reselect sources and verify scope changes.
+4. Verify response copy, regenerate, and stop controls; check that regeneration does not add a duplicate user turn and stop preserves the unsent draft.
+5. Delete one document and verify other documents and the current conversation remain available.
+6. Open evaluation history, filter by configuration/run where available, and download JSON/CSV. Confirm empty and unavailable-data states are clear.
+7. At narrow mobile and desktop widths, inspect navigation, sidebar collapse, document status cards, citations/PDF preview, keyboard focus, and composer visibility.
+8. In two separate user sessions, verify a user cannot list, preview, retrieve, or delete another user's documents or conversations.
+
+## Limitations
+
+The suite is predominantly deterministic unit/API testing with mocked providers. It does not replace Playwright-style end-to-end browser coverage, human review, an isolated full PostgreSQL/Redis/Celery deployment, recovery after real worker/process restarts, or hosted LangSmith verification. Maintain those as explicit manual/infrastructure checks rather than marking them passed based on mocks.

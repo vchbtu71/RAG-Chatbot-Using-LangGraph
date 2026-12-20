@@ -50,16 +50,55 @@ MAX_BYTES = 25 * 1024**2
 _dense_inference_lock = Lock()
 
 
+@lru_cache(maxsize=8)
+def _tesseract_runtime(configured_command, language, tessdata_prefix):
+    """Resolve and validate the OCR executable and requested traineddata once per config."""
+    if not re.fullmatch(r"[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*", language):
+        raise ValueError("OCR language configuration is invalid.")
+    command = os.path.expandvars(os.path.expanduser(configured_command.strip())) if configured_command else "tesseract"
+    executable = command if Path(command).is_file() else shutil.which(command)
+    if not executable:
+        raise ValueError("OCR needs the Tesseract executable on the worker. Set TESSERACT_CMD to its path.")
+    env = os.environ.copy()
+    if tessdata_prefix:
+        tessdata = Path(os.path.expandvars(os.path.expanduser(tessdata_prefix)))
+        if not tessdata.is_dir():
+            raise ValueError("The configured Tesseract language-data directory is unavailable.")
+        env["TESSDATA_PREFIX"] = str(tessdata)
+    try:
+        listed = subprocess.run([executable, "--list-langs"], capture_output=True, text=True,
+                                check=False, timeout=15, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("Tesseract could not start on the worker.") from None
+    if listed.returncode != 0:
+        raise ValueError("Tesseract language data could not be loaded on the worker.")
+    available = {line.strip() for line in (listed.stdout or "").splitlines() if line.strip()}
+    required = set(language.split("+"))
+    if not required.issubset(available):
+        raise ValueError("Required Tesseract OCR language data is unavailable on the worker.")
+    return executable
+
+
 def ocr(image):
-    if not shutil.which("tesseract"):
-        raise ValueError("OCR needs the Tesseract executable on the worker.")
     max_pixels = 3_000_000 if low_memory_embedding() else 30_000_000
     if image.width * image.height > max_pixels:
         raise ValueError("Image exceeds the OCR pixel limit.")
+    language = os.getenv("TESSERACT_LANG", "eng").strip() or "eng"
+    configured_command = os.getenv("TESSERACT_CMD", "").strip()
+    tessdata_prefix = os.getenv("TESSDATA_PREFIX", "").strip()
+    executable = _tesseract_runtime(configured_command, language, tessdata_prefix)
+    env = os.environ.copy()
+    if tessdata_prefix:
+        env["TESSDATA_PREFIX"] = os.path.expandvars(os.path.expanduser(tessdata_prefix))
     stream = io.BytesIO()
     image.convert("RGB").save(stream, format="PNG")
-    result = subprocess.run(["tesseract", "stdin", "stdout"], input=stream.getvalue(),
-                            capture_output=True, check=True, timeout=60)
+    try:
+        result = subprocess.run([executable, "stdin", "stdout", "-l", language], input=stream.getvalue(),
+                                capture_output=True, check=True, timeout=60, env=env)
+    except subprocess.TimeoutExpired:
+        raise ValueError("Image OCR timed out on the worker.") from None
+    except (OSError, subprocess.CalledProcessError):
+        raise ValueError("Tesseract could not extract text from this image.") from None
     return result.stdout.decode("utf-8")
 
 
