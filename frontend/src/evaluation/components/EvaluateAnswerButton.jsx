@@ -12,7 +12,7 @@ export default function EvaluateAnswerButton({ answerId, onClick, loading = fals
         title={available ? "Evaluate this response" : "This response has no evaluation ID."}
         onClick={onClick}
       >
-        {loading ? <LoaderCircle className="evaluate-answer-spinner" size={15} aria-hidden="true" /> : available ? <ChartNoAxesColumn size={15} aria-hidden="true" /> : <AlertCircle size={15} aria-hidden="true" />}
+        {loading ? <LoaderCircle className="evaluate-answer-spinner" size={14} aria-hidden="true" /> : available ? <ChartNoAxesColumn size={14} aria-hidden="true" /> : <AlertCircle size={14} aria-hidden="true" />}
         Evaluate response
       </button>
       {!available && <span className="evaluate-answer-hint">Evaluation is unavailable because this answer has no ID.</span>}
