@@ -33,3 +33,6 @@ dependencies = [
     "beautifulsoup4>=4.15.0",
     "defusedxml>=0.7.1",
 ]
+
+[dependency-groups]
+dev = ["pytest>=8.3,<9"]

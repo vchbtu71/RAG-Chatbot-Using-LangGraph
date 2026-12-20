@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hmac
+import asyncio
 import ipaddress
 import json
 import logging
@@ -12,6 +13,8 @@ import sqlite3
 import threading
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -47,15 +50,26 @@ from langsmith import tracing_context
 
 LOG = logging.getLogger(__name__)
 DIST = Path(__file__).parent / "frontend/dist"
+_readiness_state = "initializing"
+_readiness_lock = threading.Lock()
+_readiness_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="readiness")
+_readiness_future = None
 
 
 @asynccontextmanager
 async def lifespan(app):
-    initialize()
-    recovered = recover_interrupted_indexes()
-    if recovered:
-        LOG.warning("Marked %s interrupted document indexing task(s) retryable.", recovered)
-    yield
+    global _readiness_state
+    _readiness_state = "initializing"
+    try:
+        initialize()
+        recovered = recover_interrupted_indexes()
+        if recovered:
+            LOG.warning("Marked %s interrupted document indexing task(s) retryable.", recovered)
+        _readiness_state = "ready"
+        yield
+    finally:
+        _readiness_state = "unavailable"
+        _readiness_qdrant_client.cache_clear()
 
 
 app = FastAPI(title="ContextIQ", lifespan=lifespan)
@@ -136,6 +150,80 @@ class Feedback(BaseModel):
 @app.get("/api/health")
 def health():
     return {"status":"ok"}
+
+
+def _dependency_checks():
+    checks = {}
+    try:
+        if os.getenv("DATABASE_URL"):
+            from workspace import workspace_pool, PostgresWorkspace
+            with workspace_pool(os.environ["DATABASE_URL"]).connection(timeout=0.75) as raw:
+                PostgresWorkspace(raw).execute("SELECT 1")
+        else:
+            conn = sqlite3.connect(Path(os.getenv("CONTEXTIQ_DATA", ".data")) / "workspace.sqlite", timeout=0.5)
+            try: conn.execute("SELECT 1")
+            finally: conn.close()
+        checks["database"] = "ready"
+    except Exception:
+        checks["database"] = "unavailable"
+    if os.getenv("QDRANT_URL", "").strip():
+        try:
+            _readiness_qdrant_client().get_collections()
+            checks["qdrant"] = "ready"
+        except Exception:
+            checks["qdrant"] = "unavailable"
+    else:
+        checks["qdrant"] = "optional"
+    return checks
+
+
+@lru_cache(maxsize=1)
+def _readiness_qdrant_client():
+    """Dedicated metadata-only client; never shares retrieval transport settings."""
+    from qdrant_client import QdrantClient
+    timeout = min(1.5, max(0.1, float(os.getenv("READINESS_QDRANT_TIMEOUT_SECONDS", "0.75"))))
+    url = os.getenv("QDRANT_URL", "").strip()
+    key = os.getenv("QDRANT_API_KEY", "").strip() or None
+    return QdrantClient(url=url, api_key=key, timeout=timeout, check_compatibility=False)
+
+
+def _start_or_reuse_readiness_probe():
+    """Submit at most one synchronous dependency probe at a time."""
+    global _readiness_future
+    with _readiness_lock:
+        if _readiness_future is not None and not _readiness_future.done():
+            return _readiness_future
+        future = _readiness_executor.submit(_dependency_checks)
+        _readiness_future = future
+        def clear(completed):
+            global _readiness_future
+            with _readiness_lock:
+                if _readiness_future is completed:
+                    _readiness_future = None
+        future.add_done_callback(clear)
+        return future
+
+
+@app.get("/api/ready")
+async def readiness():
+    """Lightweight readiness probe; checks configured durable dependencies only."""
+    if _readiness_state == "initializing":
+        return JSONResponse(status_code=503, content={"status":"initializing","checks":{}})
+    if _readiness_state != "ready":
+        return JSONResponse(status_code=503, content={"status":"unavailable","checks":{}})
+    try:
+        shared = _start_or_reuse_readiness_probe()
+        checks = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(shared)), timeout=2.5)
+    except asyncio.TimeoutError:
+        checks = {"probe":"timeout"}
+    if not isinstance(checks, dict) or not checks or any(
+        not isinstance(key, str) or value not in {"ready", "optional", "unavailable", "timeout"}
+        for key, value in checks.items()
+    ):
+        checks = {"probe":"unavailable"}
+    ready = all(value in {"ready", "optional"} for value in checks.values())
+    return JSONResponse(status_code=200 if ready else 503,
+                        content={"status":"ready" if ready else "unavailable", "checks":checks})
 
 
 @app.get("/api/resume")

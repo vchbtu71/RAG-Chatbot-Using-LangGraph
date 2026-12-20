@@ -101,3 +101,39 @@ The [benchmark report](evaluation/BENCHMARK.md) documents the versioned 61-case 
 ## Agent observability
 
 See [LangSmith configuration, privacy policy and manual verification](docs/OBSERVABILITY.md). Tracing defaults to off; enabled export contains execution metadata only.
+
+## Deployment and release notes
+
+### Render API
+
+The checked-in `render.yaml` configures a free-tier Python web service. Set `GROQ_API_KEY`, `DATABASE_URL`, `QDRANT_URL`, `QDRANT_API_KEY`, and `FRONTEND_ORIGINS` in the Render dashboard. Use managed PostgreSQL and the Qdrant collection/model settings already provisioned for this deployment. The Render health check uses `/api/health`; `/api/ready` is available for readiness-aware clients. Free instances may sleep and have limited CPU and memory, so first requests and document indexing can be slow. In-process background indexing is not durable across a process restart; Redis/Celery requires a separately managed worker and shared durable document storage before enabling it.
+
+### Vercel frontend
+
+Import the repository's `frontend` directory as the Vercel project root. `frontend/vercel.json` builds with `npm run build` and publishes `dist`. Set `VITE_API_URL` to the deployed Render API origin and set `FRONTEND_ORIGINS` on Render to the exact Vercel origin. Redeploy after changing either value.
+
+### Environment variable requirements
+
+Copy `.env.example` to `.env` for local development and keep it untracked. At minimum, configure `GROQ_API_KEY` for answer generation. Configure `QDRANT_URL` and `QDRANT_API_KEY` for remote vector storage, `DATABASE_URL` for durable PostgreSQL workspace data, and `TAVILY_API_KEY` for web search and page ingestion. Frontend builds use `VITE_API_URL`; never put server credentials in frontend variables. See `.env.example`, `frontend/.env.example`, and `render.yaml` for supported options. Production requires `APP_ENV=production`, `DATABASE_URL`, and HTTPS-only frontend origins. Keep credentials in hosting environment settings, not source control.
+
+## Demo workflow
+
+1. Open the deployed Vercel app and wait for backend readiness if the free Render service is waking.
+2. Upload a small text-based PDF and confirm it moves from queued/indexing to ready.
+3. Ask a question answered by the PDF and inspect citations and the source preview.
+4. Upload a second document and ask a cross-document comparison question.
+5. Ask a general question to exercise non-document routing.
+6. Optionally import a public page or an image/scanned PDF where OCR is available; verify ownership and source attribution.
+7. Open evaluation controls for a grounded answer if the demo includes evaluation.
+
+## Known limitations
+
+- PDF parsing and indexing latency varies with page count, scan content, provider latency, and free-tier CPU/RAM. The frontend shows indeterminate progress when the backend does not expose measurable stage progress; it does not claim estimated percentages.
+- Local embedding batch measurements are not proof of Qdrant Cloud or complete ingestion performance. Keep low-memory batch size 1 on constrained deployment until representative production measurements justify a change.
+- Render free-tier cold starts can take a minute or longer. In-process indexing jobs may be interrupted by restarts; durable Celery processing needs a separately provisioned worker and durable shared storage.
+- OCR requires Tesseract and language data to be installed. OCR and advanced extraction can be unavailable in a minimal hosting image. Docling is not installed in the current dependency set; existing PyMuPDF, office, image, OCR, and table paths remain as implemented.
+- Live browser end-to-end verification and a current hosted cold-start benchmark are not part of this repository's automated test suite.
+
+## Future scope
+
+Measure representative PDF ingestion on the actual Render/Qdrant deployment, separating transfer, queue, parsing/OCR, dense and sparse embedding, and vector upsert time. Consider durable worker infrastructure only if restart/concurrency measurements require it. Add browser-level regression coverage for readiness, upload processing, queued document questions, citations, and multimodal fixtures. Further PDF ingestion optimization remains future scope; current observed latency is accepted for project completion.

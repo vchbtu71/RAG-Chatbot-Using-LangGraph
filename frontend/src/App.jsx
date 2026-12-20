@@ -73,11 +73,91 @@ function citePassages(answerId, count) {
 }
 
 function App() {
+  return <BackendReadinessGate />;
+}
+
+function BackendReadinessGate() {
+  const [backendReady, setBackendReady] = useState(null);
+  const [backendState, setBackendState] = useState("checking");
+  const [waitSeconds, setWaitSeconds] = useState(0);
+  const [retryVersion, setRetryVersion] = useState(0);
+  const totalWaitStartedAt = useRef(Date.now());
+  useEffect(() => {
+    if (backendReady) return;
+    let active = true;
+    let controller;
+    let timer;
+    let elapsedTimer;
+    let attempt = 0;
+    // Each effect run is a new polling window; total elapsed time spans retries.
+    const pollingWindowStartedAt = Date.now();
+    const updateElapsed = () => active && setWaitSeconds(Math.floor((Date.now()-totalWaitStartedAt.current)/1000));
+    updateElapsed();
+    elapsedTimer = setInterval(updateElapsed, 1000);
+    const requestTimeoutMs = Math.max(250, Number(import.meta.env?.VITE_READY_TIMEOUT_MS) || 5000);
+    const maxBackoffMs = 8000;
+    const pollingWindowMs = 45000;
+    let deadlineTimer;
+    const remaining = () => pollingWindowMs - (Date.now() - pollingWindowStartedAt);
+    deadlineTimer = setTimeout(() => {
+      active = false;
+      controller?.abort();
+      setBackendReady(false);
+      setBackendState("unavailable");
+    }, pollingWindowMs);
+
+    async function probe() {
+      if (!active || remaining() <= 0) return;
+      controller = new AbortController();
+      const requestTimer = setTimeout(() => controller?.abort(), Math.min(requestTimeoutMs, remaining()));
+      try {
+        const response = await fetch(API_URL + "/api/ready", {
+          credentials: "omit", cache: "no-store", signal: controller.signal,
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!active) return;
+        if (response.ok && data.status === "ready") {
+          active = false;
+          clearTimeout(deadlineTimer);
+          setBackendState("ready"); setBackendReady(true); return;
+        }
+        setBackendReady(false);
+        setBackendState(data.status === "initializing" ? "initializing" : "unavailable");
+      } catch (error) {
+        if (active && error.name !== "AbortError") { setBackendReady(false); setBackendState("connecting"); }
+      } finally {
+        clearTimeout(requestTimer);
+        controller = undefined;
+      }
+      if (!active) return;
+      const delay = Math.min(500 * (2 ** Math.min(attempt++, 5)), maxBackoffMs, Math.max(0, remaining()));
+      if (delay <= 0) { active = false; setBackendState("unavailable"); return; }
+      timer = setTimeout(probe, delay);
+    }
+    probe();
+    return () => {
+      active = false;
+      controller?.abort();
+      clearTimeout(timer);
+      clearTimeout(deadlineTimer);
+      clearInterval(elapsedTimer);
+    };
+  }, [backendReady, retryVersion]);
+
+  if (backendReady === true) return <WorkspaceApp />;
+  // Don't flash the wake-up screen on a warm backend; wait for the first real probe.
+  if (backendReady === null) return <main className="readiness-check" aria-hidden="true" />;
+  return <WakeScreen state={backendState} seconds={waitSeconds} onRetry={() => {setBackendState("connecting");setRetryVersion(v=>v+1);}} />;
+}
+
+function WorkspaceApp() {
   const [threads, setThreads] = useState([]);
   const [threadId, setThreadId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [evaluationAnswer, setEvaluationAnswer] = useState(null);
   const [draft, setDraft] = useState("");
+  const [queuedQuestion, setQueuedQuestion] = useState("");
+  const queuedRef = useRef("");
   const [docs, setDocs] = useState([]);
   const [profile, setProfile] = useState(null);
   const [model, setModel] = useState("");
@@ -88,6 +168,8 @@ function App() {
   const navigation = useRef(0);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadItems, setUploadItems] = useState([]);
+  const [uploadClock, setUploadClock] = useState(Date.now());
   const [error, setError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [fileInputKey, setFileInputKey] = useState(0);
@@ -124,6 +206,29 @@ function App() {
 
   const pending = docs.some(d => ["queued","indexing"].includes(d.status));
   useEffect(() => {
+    if (!uploadItems.some(item => !["ready", "failed"].includes(item.status))) return;
+    const timer = setInterval(() => setUploadClock(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [uploadItems]);
+
+  useEffect(() => {
+    setUploadItems(items => items.map(item => {
+      if (["ready", "failed"].includes(item.status)) return item;
+      const doc = docs.find(entry => entry.filename === item.name);
+      if (doc?.status === "ready") return {...item,status:"ready",completedAt:Date.now()};
+      if (doc?.status === "failed") return {...item,status:"failed",error:doc.error,completedAt:Date.now()};
+      if (doc?.status === "indexing" || doc?.status === "queued") return {...item,status:doc.status,docId:doc.id};
+      return item;
+    }));
+  }, [docs]);
+
+  useEffect(() => {
+    if (!uploadItems.some(item => item.status === "ready" || item.status === "failed")) return;
+    const timer = setTimeout(() => setUploadItems(items => items.filter(item => !["ready", "failed"].includes(item.status))), 5000);
+    return () => clearTimeout(timer);
+  }, [uploadItems]);
+  const readyDocs = docs.some(d => d.status === "ready");
+  useEffect(() => {
     if (!pending || !threadId) return;
     let active = true;
     const interval = setInterval(() => api("/threads/"+threadId+"/documents").then(list => {
@@ -131,6 +236,18 @@ function App() {
     }).catch(e => { if (active) setError(e.message); }), 1500);
     return () => { active = false; clearInterval(interval); };
   }, [threadId,pending]);
+
+  useEffect(() => {
+    if (!queuedRef.current || pending || loading || !profile || busy) return;
+    const prompt = queuedRef.current;
+    if (docs.some(d => d.status === "failed")) {
+      queuedRef.current = ""; setQueuedQuestion(""); setDraft(prompt);
+      setError("A document failed to index. Retry it, then send your question again."); return;
+    }
+    if (!readyDocs) return;
+    queuedRef.current = ""; setQueuedQuestion("");
+    void sendMessage(prompt);
+  }, [pending, loading, busy, profile, readyDocs, docs]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -197,6 +314,8 @@ function App() {
 
   async function attach(files) {
     setUploading(true); setError("");
+    const local = files.map(file => ({name:file.name,size:file.size,started:Date.now(),status:"uploading"}));
+    setUploadItems(local); setUploadClock(Date.now());
     let id;
     try {
       id = await ensureThread();
@@ -204,8 +323,9 @@ function App() {
         const form = new FormData(); form.append("file",file);
         await api("/threads/"+id+"/documents",{method:"POST",body:form});
       }
+      setUploadItems(local.map(item => ({...item,status:"queued"})));
       return true;
-    } catch(e) {setError(e.message); return false;}
+    } catch(e) {setUploadItems(local.map(item => ({...item,status:"failed",error:e.message})));setError(e.message); return false;}
     finally {
       try { if(id) setDocs(await api("/threads/"+id+"/documents")); }
       catch(e) {setError(e.message);}
@@ -236,7 +356,17 @@ function App() {
 
   async function sendMessage(text = draft) {
     const prompt = text.trim();
-    if (!prompt || locked || pending) return;
+    if (!prompt || locked) return;
+    const documentDependent = /\b(document|pdf|file|upload(?:ed)?|report|these|both|compare|according to|in the)\b/i.test(prompt);
+    if (pending && documentDependent) {
+      if (!queuedRef.current) { queuedRef.current = prompt; setQueuedQuestion(prompt); setDraft(""); setError(""); }
+      else setError("A document question is already queued. Cancel it before queuing another.");
+      return;
+    }
+    if (queuedRef.current) return;
+    if (documentDependent && docs.length && !readyDocs) {
+      setError("Documents are not ready yet. Your question is preserved; retry after indexing finishes."); return;
+    }
     setError(""); setDraft(""); setBusy(true); setPartial(""); setActivity("Starting"); setAgentEvents([]);
     try {
       const id = await ensureThread();
@@ -254,7 +384,7 @@ function App() {
     finally {setBusy(false); setPartial(""); setActivity("");}
   }
 
-  const locked = busy || uploading || loading || !profile;
+  const locked = loading || !profile;
   function handleComposerKeyDown(event) {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -409,7 +539,7 @@ function App() {
               <p className="welcome-copy">A clear space to think, explore, and get things done.<br />Bring a document or start with a simple question.</p>
               <div className="suggestion-grid">
                 {suggestions.map((item, index) => (
-                  <button className="suggestion-card" key={item.title} disabled={locked || pending} onClick={() => sendMessage(item.prompt)}>
+                  <button className="suggestion-card" key={item.title} disabled={locked} onClick={() => sendMessage(item.prompt)}>
                     <span className={`suggestion-icon icon-${index}`}><item.icon size={16} strokeWidth={1.9} /></span>
                     <span className="suggestion-title">{item.title}</span>
                     <span className="suggestion-go"><ArrowUpRight size={13} /></span>
@@ -465,7 +595,21 @@ function App() {
         </section>
 
         <div className="composer-area">
-          {(uploading || pending) && <div className="document-pill" role="status">{uploading ? "Uploading documents…" : "Indexing documents…"}</div>}
+          {uploadItems.map((item, index) => {
+            const doc = docs.find(entry => entry.filename === item.name);
+            const stage = item.status === "failed" || doc?.status === "failed" ? "Failed" : item.status === "ready" || doc?.status === "ready" ? "Ready" : item.status === "uploading" ? "Uploading" : item.status === "indexing" || doc?.status === "indexing" ? "Indexing" : item.status === "queued" || doc?.status === "queued" ? "Queued" : "Accepted; checking status";
+            const elapsed = Math.floor(((item.completedAt || uploadClock)-item.started)/1000);
+            return <article className="processing-card" role="status" key={item.name+index}>
+              <div className="processing-head"><FileText size={20}/><div><strong>{item.name}</strong><span>{(item.size/1024/1024).toFixed(2)} MB · {stage} · {elapsed}s</span></div>
+                {stage === "Failed" && doc?.id && <button type="button" onClick={() => retryDoc(doc.id)}>Retry</button>}
+                {uploading && <button type="button" aria-label={"Dismiss "+item.name} onClick={() => setUploadItems(items => items.filter((_,i)=>i!==index))}><X size={17}/></button>}
+              </div>
+              {stage === "Ready" ? <div className="processing-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span/></div> : (uploading || ["Queued","Indexing","Accepted; checking status"].includes(stage)) && <div className="processing-indeterminate" aria-label="Processing"/>}
+              <p>{item.error || (stage === "Ready" ? "Document is ready for questions · 100%." : stage === "Failed" ? (doc?.error || "Upload or indexing failed.") : "Document indexing runs in the background; progress is indeterminate." )}</p>
+            </article>;
+          })}
+          {pending && !uploadItems.length && <div className="document-pill" role="status">Documents are indexing. You can ask questions while processing continues.</div>}
+          {queuedQuestion && <div className="document-pill" role="status">Question queued until documents are ready: “{queuedQuestion}” <button type="button" onClick={() => {queuedRef.current="";setQueuedQuestion("");setDraft(queuedQuestion);}}>Cancel queue</button></div>}
           {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div>}
           <div className="composer">
             <textarea
@@ -492,7 +636,7 @@ function App() {
                 </label>
                 <span className="composer-hint">Attach documents to compare sources</span>
               </div>
-              <button className="send-button" onClick={() => sendMessage()} disabled={locked || pending || !draft.trim()} aria-label="Send message">
+              <button className="send-button" onClick={() => sendMessage()} disabled={locked || Boolean(queuedQuestion) || !draft.trim()} aria-label="Send message">
                 {busy ? <LoaderCircle size={17} className="spin" /> : <ArrowUp size={18} />}
               </button>
             </div>
@@ -514,4 +658,17 @@ function App() {
   );
 }
 
+function WakeScreen({ state, seconds, onRetry }) {
+  const stateText = { checking: "Checking backend readiness", connecting: "Connecting to backend", initializing: "Backend is initializing", unavailable: "Backend is not ready yet" }[state] || "Waiting for backend";
+  return <main className="wake-screen" aria-live="polite">
+    <section className="wake-card">
+      <div className="wake-brand"><span className="wake-mark"><Sparkles size={21}/></span><span>ContextIQ</span></div>
+      <div className="wake-orbit" aria-hidden="true"><span/><span/><Sparkles size={25}/></div>
+      <h1>Preparing your AI workspace</h1>
+      <p className="wake-description">The backend is starting up. Free-tier hosting may take a minute or longer to wake up.</p>
+      <div className="wake-status"><span className="wake-pulse"/><span>{stateText}</span><time>{Math.floor(seconds/60)}:{String(seconds%60).padStart(2,"0")} elapsed</time></div>
+      {seconds >= 45 && <button className="wake-retry" type="button" onClick={onRetry}>Retry connection <ArrowUpRight size={15}/></button>}
+    </section>
+  </main>;
+}
 export default App;

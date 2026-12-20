@@ -193,11 +193,21 @@ def release_dense_model():
 def embed_passages(texts):
     if EMBEDDING_PROVIDER == "qdrant_cloud":
         return [models.Document(text=text, model=DENSE) for text in texts]
-    if not low_memory_embedding():
-        return list(dense_model().passage_embed(texts))
     # Keep this lock through iteration: FastEmbed evaluates the generator lazily.
     with _dense_inference_lock:
-        return list(dense_model().passage_embed(texts, batch_size=1))
+        return list(dense_model().passage_embed(texts, batch_size=embedding_batch_size()))
+
+
+def embedding_batch_size():
+    """Bounded local inference batch. Low-memory mode intentionally defaults to 1."""
+    default = 1 if low_memory_embedding() else 16
+    try:
+        size = int(os.getenv("EMBEDDING_BATCH_SIZE", str(default)))
+    except ValueError:
+        size = default
+    if size not in {1, 2, 4, 8, 16}:
+        raise ValueError("EMBEDDING_BATCH_SIZE must be one of 1, 2, 4, 8, or 16.")
+    return size
 
 
 def embed_query(text):
@@ -337,6 +347,9 @@ def remove_vectors(user_id, thread, doc_id):
 
 
 def index_document(doc_id):
+    ingestion_started = time.perf_counter()
+    parse_ms = embed_ms = qdrant_ms = 0.0
+    batch_count = total_chunks = 0
     with db() as conn:
         row = conn.execute("""UPDATE docs SET status='indexing',created=? WHERE id=? AND status='queued'
                               RETURNING thread,filename,original,created""", (time.time(),doc_id)).fetchone()
@@ -354,15 +367,19 @@ def index_document(doc_id):
             conn.execute("DELETE FROM passages WHERE doc=?", (doc_id,))
         splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=160)
         client = ensure_collection()
-        batch_limit = 1 if low_memory_embedding() else 64
+        batch_limit = embedding_batch_size()
         batch = []
         total_pages = 0
         total_chunks = 0
         page_sections = pdf_page_sections(data, filename)
 
         def upsert_batch(items, offset):
+            nonlocal embed_ms, qdrant_ms, batch_count
+            batch_count += 1
+            embedding_started = time.perf_counter()
             embeddings = embed_passages([chunk.page_content for _, chunk in items])
             sparse_embeddings = sparse_model().embed([chunk.page_content for _, chunk in items])
+            embed_ms += (time.perf_counter()-embedding_started)*1000
             points = [
                 models.PointStruct(id=str(uuid5(UUID(doc_id), str(offset+i))),
                     vector={"dense":vec if EMBEDDING_PROVIDER == "qdrant_cloud" else values_list(vec),
@@ -375,12 +392,16 @@ def index_document(doc_id):
                              "section":chunk.metadata.get("section"),
                              "vector_version":VECTOR_VERSION,"embedding_model":DENSE})
                 for i,((_,chunk),vec,sparse) in enumerate(zip(items,embeddings,sparse_embeddings,strict=True))]
+            upsert_started = time.perf_counter()
             client.upsert(COLLECTION, points, wait=True)
+            qdrant_ms += (time.perf_counter()-upsert_started)*1000
             with db() as conn:
                 conn.executemany("INSERT INTO passages(body,doc,thread,page) VALUES (?,?,?,?)",
                                  [(chunk.page_content,doc_id,thread,page) for page,chunk in items])
 
+        parse_started = time.perf_counter()
         for total_pages, body in enumerate(parse(data, filename), 1):
+            parse_ms = (time.perf_counter()-parse_started)*1000
             page_document = Document(page_content=body, metadata={"page":total_pages,
                                       "section":page_sections.get(total_pages)})
             for chunk in splitter.split_documents([page_document]):
@@ -399,6 +420,10 @@ def index_document(doc_id):
             conn.execute("""UPDATE docs SET status='ready',pages=?,chunks=?,vector_version=?,embedding_model=?
                 WHERE id=? AND status='indexing' AND created=?""",
                 (total_pages,total_chunks,VECTOR_VERSION,DENSE,doc_id,started))
+        from observability import operational
+        operational("document_ingestion", duration_ms=round((time.perf_counter()-ingestion_started)*1000),
+                    parse_ms=round(parse_ms), embedding_ms=round(embed_ms), qdrant_ms=round(qdrant_ms),
+                    chunk_count=total_chunks, embedding_batches=batch_count)
     except Exception as exc:
         LOG.warning("Document indexing failed (%s)", type(exc).__name__)
         if user_id:

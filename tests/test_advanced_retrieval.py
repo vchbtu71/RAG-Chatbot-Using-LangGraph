@@ -221,8 +221,8 @@ class AdvancedRetrievalTests(unittest.TestCase):
         vector=SimpleNamespace(tolist=lambda:[1.0]+[0.0]*383)
         sparse=SimpleNamespace(indices=[22],values=[0.7])
         with patch("document_index.dense_model",return_value=SimpleNamespace(
-                passage_embed=lambda _:iter([vector]))), patch("document_index.sparse_model",return_value=
-                SimpleNamespace(embed=lambda _:iter([sparse]))):
+                passage_embed=lambda _texts, **_kwargs:iter([vector]))), patch("document_index.sparse_model",return_value=
+                SimpleNamespace(embed=lambda _texts, **_kwargs:iter([sparse]))):
             document_index.index_document(doc_id)
         points,_=self.qdrant.scroll(document_index.COLLECTION,with_payload=True,with_vectors=True)
         point=next(point for point in points if point.payload.get("document_id")==doc_id)
