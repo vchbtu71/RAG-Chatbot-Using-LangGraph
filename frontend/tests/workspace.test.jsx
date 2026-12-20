@@ -1,7 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { BackendReadinessGate, WorkspaceApp } from "../src/App.jsx";
+import App, { WorkspaceApp } from "../src/App.jsx";
 import BenchmarkDashboard from "../src/evaluation/components/BenchmarkDashboard.jsx";
 import RetrievedContextList from "../src/evaluation/components/RetrievedContextList.jsx";
 
@@ -64,17 +64,8 @@ describe("critical ContextIQ workspace journeys", () => {
     setWorkspaceMocks();
   });
 
-  it("dismisses the wake-up screen when readiness changes to ready", async () => {
-    let resolveRecovery;
-    const jsonResponse = (status, body) => ({ ok: status === 200, json: async () => body });
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(jsonResponse(503, { status: "initializing", checks: {} }))
-      .mockImplementationOnce(() => new Promise(resolve => { resolveRecovery = resolve; }));
-    vi.stubGlobal("fetch", fetchMock);
-    render(<BackendReadinessGate />);
-    expect(await screen.findByRole("heading", { name: "Preparing your AI workspace" })).toBeInTheDocument();
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    await act(async () => resolveRecovery(jsonResponse(200, { status: "ready", checks: { database: "ready" } })));
+  it("opens the workspace directly without rendering a full-screen wake-up gate", async () => {
+    render(<App />);
     expect(await screen.findByRole("textbox", { name: "Message ContextIQ" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Preparing your AI workspace" })).not.toBeInTheDocument();
   });

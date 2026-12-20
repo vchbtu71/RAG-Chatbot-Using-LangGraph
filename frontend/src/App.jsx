@@ -77,81 +77,7 @@ function citePassages(answerId, count) {
 }
 
 function App() {
-  return <BackendReadinessGate />;
-}
-
-function BackendReadinessGate() {
-  const [backendReady, setBackendReady] = useState(null);
-  const [backendState, setBackendState] = useState("checking");
-  const [waitSeconds, setWaitSeconds] = useState(0);
-  const [retryVersion, setRetryVersion] = useState(0);
-  const totalWaitStartedAt = useRef(Date.now());
-  useEffect(() => {
-    if (backendReady) return;
-    let active = true;
-    let controller;
-    let timer;
-    let elapsedTimer;
-    let attempt = 0;
-    // Each effect run is a new polling window; total elapsed time spans retries.
-    const pollingWindowStartedAt = Date.now();
-    const updateElapsed = () => active && setWaitSeconds(Math.floor((Date.now()-totalWaitStartedAt.current)/1000));
-    updateElapsed();
-    elapsedTimer = setInterval(updateElapsed, 1000);
-    const requestTimeoutMs = Math.max(250, Number(import.meta.env?.VITE_READY_TIMEOUT_MS) || 5000);
-    const maxBackoffMs = 8000;
-    const pollingWindowMs = 45000;
-    let deadlineTimer;
-    const remaining = () => pollingWindowMs - (Date.now() - pollingWindowStartedAt);
-    deadlineTimer = setTimeout(() => {
-      active = false;
-      controller?.abort();
-      setBackendReady(false);
-      setBackendState("unavailable");
-    }, pollingWindowMs);
-
-    async function probe() {
-      if (!active || remaining() <= 0) return;
-      controller = new AbortController();
-      const requestTimer = setTimeout(() => controller?.abort(), Math.min(requestTimeoutMs, remaining()));
-      try {
-        const response = await fetch(API_URL + "/api/ready", {
-          credentials: "omit", cache: "no-store", signal: controller.signal,
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!active) return;
-        if (response.ok && data.status === "ready") {
-          active = false;
-          clearTimeout(deadlineTimer);
-          setBackendState("ready"); setBackendReady(true); return;
-        }
-        setBackendReady(false);
-        setBackendState(data.status === "initializing" ? "initializing" : "unavailable");
-      } catch (error) {
-        if (active && error.name !== "AbortError") { setBackendReady(false); setBackendState("connecting"); }
-      } finally {
-        clearTimeout(requestTimer);
-        controller = undefined;
-      }
-      if (!active) return;
-      const delay = Math.min(500 * (2 ** Math.min(attempt++, 5)), maxBackoffMs, Math.max(0, remaining()));
-      if (delay <= 0) { active = false; setBackendState("unavailable"); return; }
-      timer = setTimeout(probe, delay);
-    }
-    probe();
-    return () => {
-      active = false;
-      controller?.abort();
-      clearTimeout(timer);
-      clearTimeout(deadlineTimer);
-      clearInterval(elapsedTimer);
-    };
-  }, [backendReady, retryVersion]);
-
-  if (backendReady === true) return <WorkspaceApp />;
-  // Don't flash the wake-up screen on a warm backend; wait for the first real probe.
-  if (backendReady === null) return <main className="readiness-check" aria-hidden="true" />;
-  return <WakeScreen state={backendState} seconds={waitSeconds} onRetry={() => {setBackendState("connecting");setRetryVersion(v=>v+1);}} />;
+  return <WorkspaceApp />;
 }
 
 function WorkspaceApp() {
@@ -735,18 +661,5 @@ function WorkspaceApp() {
   );
 }
 
-function WakeScreen({ state, seconds, onRetry }) {
-  const stateText = { checking: "Checking backend readiness", connecting: "Connecting to backend", initializing: "Backend is initializing", unavailable: "Backend is not ready yet" }[state] || "Waiting for backend";
-  return <main className="wake-screen" aria-live="polite">
-    <section className="wake-card">
-      <ContextIQLogo className="wake-brand-logo" iconSize={48} />
-      <div className="wake-orbit" aria-hidden="true"><span/><span/><Sparkles size={25}/></div>
-      <h1>Preparing your AI workspace</h1>
-      <p className="wake-description">The backend is starting up. Free-tier hosting may take a minute or longer to wake up.</p>
-      <div className="wake-status"><span className="wake-pulse"/><span>{stateText}</span><time>{Math.floor(seconds/60)}:{String(seconds%60).padStart(2,"0")} elapsed</time></div>
-      {seconds >= 45 && <button className="wake-retry" type="button" onClick={onRetry}>Retry connection <ArrowUpRight size={15}/></button>}
-    </section>
-  </main>;
-}
 export default App;
-export { BackendReadinessGate, WorkspaceApp };
+export { WorkspaceApp };

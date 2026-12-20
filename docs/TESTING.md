@@ -100,7 +100,7 @@ Frontend behavioral tests cover readiness-screen dismissal, queued PDF status wi
 
 These checks need a running local or staging application and are not claimed as automated browser verification:
 
-1. Open a warm backend and confirm the wake-up screen dismisses; repeat with a controlled unavailable/initializing readiness response and recover through retry.
+1. Open the app and confirm the workspace appears directly without a full-screen wake-up gate. If the backend is unavailable, verify the workspace request error is visible and that a later retry/reload can reconnect.
 2. Upload a normal PDF; confirm file name/status/progress remain visible through indexing and that the composer and send control remain usable.
 3. Select one of multiple ready documents, ask a grounded question, and confirm the response cites the selected document name and page. Deselect/reselect sources and verify scope changes.
 4. Verify response copy, regenerate, and stop controls; check that regeneration does not add a duplicate user turn and stop preserves the unsent draft.

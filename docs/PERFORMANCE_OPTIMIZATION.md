@@ -22,7 +22,7 @@ uv run python -m docs.benchmark_embeddings --runs 5 --count 100 --sizes "1,2,4,8
 
 ## Readiness endpoint
 
-`GET /api/health` remains a lightweight liveness response: `200 {"status":"ok"}`. `GET /api/ready` checks the configured database with `SELECT 1`, and checks Qdrant metadata only when `QDRANT_URL` is configured. It reuses the cached Qdrant client and does not load models, perform embeddings, or call an LLM. Redis, Groq, OCR executables, and optional local Qdrant are not readiness dependencies. Success returns HTTP 200 with `{"status":"ready","checks":...}`; required dependency failure returns HTTP 503 with status `unavailable`. Responses disclose dependency state only, never addresses or credentials. Frontend wake-up integration can poll `/api/ready` with bounded client-side retries and treat 503 as still waking/unavailable.
+`GET /api/health` remains a lightweight liveness response: `200 {"status":"ok"}`. `GET /api/ready` checks the configured database with `SELECT 1`, and checks Qdrant metadata only when `QDRANT_URL` is configured. It reuses the cached Qdrant client and does not load models, perform embeddings, or call an LLM. Redis, Groq, OCR executables, and optional local Qdrant are not readiness dependencies. Success returns HTTP 200 with `{"status":"ready","checks":...}`; required dependency failure returns HTTP 503 with status `unavailable`. Responses disclose dependency state only, never addresses or credentials. The current frontend opens the workspace directly and does not display a full-screen wake-up gate; backend errors use the existing workspace error state.
 
 
 ## Readiness contract
