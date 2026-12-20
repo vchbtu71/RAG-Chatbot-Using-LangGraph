@@ -57,9 +57,10 @@ export function jsonBody(data, method = "POST") {
   return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) };
 }
 
-export async function streamAnswer(path, data, onEvent) {
+export async function streamAnswer(path, data, onEvent, signal) {
   const options = jsonBody(data);
   options.headers.Accept = "application/x-ndjson";
+  options.signal = signal;
   const reader = (await request(path, options)).body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "", answer;
   try {

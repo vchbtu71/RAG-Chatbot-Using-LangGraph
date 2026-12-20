@@ -292,6 +292,10 @@ def classify_intent(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
     check_owner(user_id, thread_id)
     # Document scope is derived from the server-owned thread catalog, never from LLM state.
     ready_docs = [item for item in doc_list(thread_id) if item.get("status") == "ready"]
+    requested_scope = config.get("configurable", {}).get("document_ids")
+    if requested_scope is not None:
+        requested = set(requested_scope)
+        ready_docs = [item for item in ready_docs if item["id"] in requested]
     turns = history(state)
     fallback = _heuristic_route(question, ready_docs, turns[:-1])
     clarification = ""

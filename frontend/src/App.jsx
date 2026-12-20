@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, API_URL, initializeSession, jsonBody, streamAnswer } from "./client.js";
-import { WorkspaceBadge, Sources } from "./WorkspaceTools.jsx";
+import { WorkspaceBadge, DocumentList, Sources } from "./WorkspaceTools.jsx";
 import ReactMarkdown from "react-markdown";
 import "./workspace.css";
 import remarkGfm from "remark-gfm";
@@ -8,6 +8,7 @@ import EvaluateAnswerButton from "./evaluation/components/EvaluateAnswerButton.j
 import EvaluationPanel from "./evaluation/components/EvaluationPanel.jsx";
 import {
   ArrowDown,
+  Copy,
   ArrowUp,
   ArrowUpRight,
   Download,
@@ -19,9 +20,12 @@ import {
   Menu,
   MessageSquare,
   Palette,
+  PanelLeftClose,
   Paperclip,
   Plus,
   Sparkles,
+  Square,
+  RotateCw,
   X,
   Trash2,
 } from "lucide-react";
@@ -158,7 +162,9 @@ function WorkspaceApp() {
   const [draft, setDraft] = useState("");
   const [queuedQuestion, setQueuedQuestion] = useState("");
   const queuedRef = useRef("");
+  const streamController = useRef(null);
   const [docs, setDocs] = useState([]);
+  const [selectedDocIds, setSelectedDocIds] = useState(null);
   const [profile, setProfile] = useState(null);
   const [model, setModel] = useState("");
   const [activity, setActivity] = useState("");
@@ -172,6 +178,7 @@ function WorkspaceApp() {
   const [uploadClock, setUploadClock] = useState(Date.now());
   const [error, setError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [fileInputKey, setFileInputKey] = useState(0);
   const [theme, setTheme] = useState(() => localStorage.getItem("nova-theme") || "crimson");
   const [themeOpen, setThemeOpen] = useState(false);
@@ -223,6 +230,12 @@ function WorkspaceApp() {
   }, [docs]);
 
   const readyDocs = docs.some(d => d.status === "ready");
+  function toggleDocument(id) {
+    setSelectedDocIds(current => {
+      const base = current ?? docs.filter(doc => doc.status === "ready").map(doc => doc.id);
+      return base.includes(id) ? base.filter(item => item !== id) : [...base, id];
+    });
+  }
   useEffect(() => {
     if (!pending || !threadId) return;
     let active = true;
@@ -277,7 +290,7 @@ function WorkspaceApp() {
     try {
       const data = await api("/threads/"+id);
       if (version === navigation.current) {
-        setThreadId(id); setMessages(data.messages); setDocs(data.documents || []); setDraft("");
+        setThreadId(id); setMessages(data.messages); setDocs(data.documents || []); setDraft(""); setSelectedDocIds(null);
       }
     } catch (e) { setError(e.message); }
     finally { if (version === navigation.current) setLoading(false); }
@@ -287,7 +300,7 @@ function WorkspaceApp() {
     ++navigation.current;
     setUploadItems([]);
     setThreadId(null); sessionStorage.removeItem("nova-thread-id");
-    setMessages([]); setDocs([]); setEvaluationAnswer(null);
+    setMessages([]); setDocs([]); setSelectedDocIds(null); setEvaluationAnswer(null);
     setDraft(""); setError(""); setSidebarOpen(false);
   }
 
@@ -334,6 +347,7 @@ function WorkspaceApp() {
     try {
       await api("/threads/"+threadId+"/documents/"+id,{method:"DELETE"});
       setDocs(list => list.filter(d=>d.id!==id));
+      setSelectedDocIds(current => current?.filter(selected => selected !== id) ?? null);
     } catch(e) {setError(e.message);}
   }
 
@@ -351,7 +365,7 @@ function WorkspaceApp() {
     } catch(e) {setError(e.message);}
   }
 
-  async function sendMessage(text = draft) {
+  async function sendMessage(text = draft, options = {}) {
     const prompt = text.trim();
     if (!prompt || locked) return;
     const documentDependent = /\b(document|pdf|file|upload(?:ed)?|report|these|both|compare|according to|in the)\b/i.test(prompt);
@@ -364,21 +378,44 @@ function WorkspaceApp() {
     if (documentDependent && docs.length && !readyDocs) {
       setError("Documents are not ready yet. Your question is preserved; retry after indexing finishes."); return;
     }
-    setError(""); setDraft(""); setBusy(true); setPartial(""); setActivity("Starting"); setAgentEvents([]);
+    setError(""); if (!options.regenerate) setDraft(""); setBusy(true); setPartial(""); setActivity("Starting"); setAgentEvents([]);
     try {
       const id = await ensureThread();
-      setMessages([...messages,{role:"user",content:prompt}]);
-      const result = await streamAnswer("/threads/"+id+"/messages",{message:prompt,model}, event => {
+      if (!options.regenerate) setMessages(current => [...current,{role:"user",content:prompt}]);
+      streamController.current = new AbortController();
+      const result = await streamAnswer("/threads/"+id+"/messages",{message:prompt,model,document_ids:selectedDocIds || undefined,regenerate:Boolean(options.regenerate)}, event => {
         if (event.type === "token") setPartial(s=>s+event.value);
         if (event.type === "reset_tokens") setPartial("");
         if (event.type === "activity") setActivity(event.value);
         if (event.type === "node") setAgentEvents(list => [...list.slice(-99), event.value]);
         if (event.type === "node") setActivity(`${String(event.value?.node || "Agent step").replaceAll("_", " ")} · ${event.value?.status || "running"}`);
-      });
-      setMessages(list=>[...list,{...result,role:"assistant",content:result.answer}]);
+      }, streamController.current?.signal);
+      setMessages(list=>options.regenerate
+        ? [...list.slice(0,-1),{...result,role:"assistant",content:result.answer}]
+        : [...list,{...result,role:"assistant",content:result.answer}]);
       setThreads(await api("/threads"));
-    } catch (e) {setError(e.message); setDraft(prompt);}
-    finally {setBusy(false); setPartial(""); setActivity("");}
+    } catch (e) {
+      if (e.name === "AbortError") {
+        if (!options.regenerate) {
+          setDraft(prompt);
+          setMessages(current => current.at(-1)?.role === "user" && current.at(-1)?.content === prompt ? current.slice(0, -1) : current);
+        }
+      } else {setError(e.message); if (!options.regenerate) setDraft(prompt);}
+    }
+    finally {streamController.current = null;setBusy(false); setPartial(""); setActivity("");}
+  }
+
+  function stopStream() { streamController.current?.abort(); }
+  async function copyAnswer(text) {
+    try { await navigator.clipboard.writeText(text); }
+    catch { setError("Could not copy the answer. Check clipboard permission."); }
+  }
+  function regenerateLatest() {
+    if (busy) return;
+    const last = messages.at(-1);
+    const question = last?.role === "assistant" ? messages.at(-2) : last;
+    if (question?.role !== "user") return;
+    void sendMessage(question.content, {regenerate:true});
   }
 
   const locked = loading || !profile;
@@ -390,6 +427,8 @@ function WorkspaceApp() {
   }
 
   const isEmpty = messages.length === 0;
+  const isMobileLayout = Boolean(window.matchMedia?.("(max-width: 760px)").matches);
+  const sidebarExpanded = isMobileLayout ? sidebarOpen : !sidebarCollapsed;
   const themePopover = (
     <div className="theme-popover" role="dialog" aria-label="Choose a theme">
       <div className="theme-popover-heading">Theme</div>
@@ -420,7 +459,7 @@ function WorkspaceApp() {
   );
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
       {sidebarOpen && <button className="mobile-scrim" aria-label="Close menu" onClick={() => setSidebarOpen(false)} />}
       <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
         <div className="brand-row">
@@ -437,6 +476,7 @@ function WorkspaceApp() {
 
         <div className="sidebar-label">YOUR WORKSPACE</div>
         <div className="sidebar-nav-item active"><MessageSquare size={16} /><span>Conversations</span></div>
+        <DocumentList docs={docs} disabled={locked} onDelete={deleteDoc} onRetry={retryDoc} onReindex={reindexDoc} selectedIds={selectedDocIds} onToggle={toggleDocument} />
 
 
         <div className="history-heading">
@@ -506,7 +546,10 @@ function WorkspaceApp() {
       <div className={`chat-workspace ${evaluationAnswer ? "chat-workspace-evaluating" : ""}`}>
       <main className="main-panel">
         <header className="topbar">
-          <button className="icon-button menu-toggle" aria-label="Open menu" onClick={() => setSidebarOpen(true)}><Menu size={19} /></button>
+          <button className="icon-button menu-toggle" aria-label={sidebarExpanded ? "Hide workspace sidebar" : "Show workspace sidebar"} aria-expanded={sidebarExpanded} onClick={() => {
+            if (isMobileLayout) setSidebarOpen(true);
+            else setSidebarCollapsed(value => !value);
+          }}>{sidebarCollapsed ? <Menu size={19} /> : <PanelLeftClose size={19} />}</button>
           <div className="topbar-right">
             <div className="assistant-provider" aria-label="AI assistant using Groq">
               <span className="status-dot" aria-hidden="true" />
@@ -571,6 +614,7 @@ function WorkspaceApp() {
                       <div className="message-content">{message.content}</div>
                     )}
                     {message.role === "assistant" && <Sources sources={message.sources} threadId={threadId} answerId={message.answer_id} onError={setError} />}
+                    {message.role === "assistant" && <div className="message-actions"><button type="button" onClick={() => copyAnswer(message.content)} aria-label="Copy answer"><Copy size={14}/>Copy</button>{index === messages.length-1 && <button type="button" disabled={busy} onClick={regenerateLatest}><RotateCw size={14}/>Regenerate</button>}</div>}
                     {message.role === "assistant" && (
                       <EvaluateAnswerButton
                         answerId={message.answer_id}
@@ -592,6 +636,7 @@ function WorkspaceApp() {
         </section>
 
         <div className="composer-area">
+          {busy && <button className="stream-stop" type="button" onClick={stopStream}><Square size={13}/>Stop response</button>}
           {uploadItems.map((item, index) => {
             const doc = docs.find(entry => entry.filename === item.name);
             const stage = item.status === "failed" || doc?.status === "failed" ? "Failed" : item.status === "ready" || doc?.status === "ready" ? "Ready" : item.status === "uploading" ? "Uploading" : item.status === "indexing" || doc?.status === "indexing" ? "Indexing" : item.status === "queued" || doc?.status === "queued" ? "Queued" : "Accepted; checking status";

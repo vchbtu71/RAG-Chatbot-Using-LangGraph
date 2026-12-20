@@ -136,6 +136,8 @@ class Credentials(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1,max_length=10000)
     model: str = MODELS[0]
+    document_ids: list[str] | None = Field(default=None, max_length=100)
+    regenerate: bool = False
 
 
 class Website(BaseModel):
@@ -552,6 +554,7 @@ def run_turn(uid, thread, body, listener, request_id=None):
             listener(kind, value)
         settings = agent_config()
         config = {"configurable":{"thread_id":thread,"user_id":uid,"model":body.model,
+                                  "document_ids":body.document_ids,
                                   "listener":traced_listener,
                                   "deadline":time.monotonic()+settings["timeout_seconds"]},
                   "callbacks":[meter, observer],"run_id":observer.run_id,"run_name":"ContextIQ adaptive RAG","tags":["contextiq"],
@@ -559,7 +562,19 @@ def run_turn(uid, thread, body, listener, request_id=None):
         try:
             # Disable automatic content-bearing tracing; the safe callback exports metadata only.
             with tracing_context(enabled=False):
-                result = chatbot().invoke({"messages":[HumanMessage(content=body.message.strip())]},config)
+                incoming = HumanMessage(content=body.message.strip())
+                if body.regenerate:
+                    from langchain_core.messages import RemoveMessage
+                    state = chatbot().get_state(config)
+                    history = list(state.values.get("messages", []))
+                    previous_user = next((item for item in reversed(history) if isinstance(item, HumanMessage)), None)
+                    if previous_user is None or previous_user.text != body.message.strip():
+                        raise HTTPException(409,"The latest question cannot be regenerated.")
+                    latest_assistant = next((item for item in reversed(history) if isinstance(item, AIMessage)), None)
+                    if latest_assistant is not None:
+                        chatbot().update_state(config,{"messages":[RemoveMessage(id=latest_assistant.id)]})
+                    incoming = HumanMessage(content=body.message.strip(),id=previous_user.id)
+                result = chatbot().invoke({"messages":[incoming]},config)
         except BaseException:
             observer.finish()
             raise

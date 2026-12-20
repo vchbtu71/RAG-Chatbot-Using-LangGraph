@@ -75,6 +75,7 @@ html[data-theme] .scroll-bottom{background:var(--surface-raised);border-color:va
 .theme-option-copy>span{color:var(--text-soft);font-size:11px;line-height:1.4}
 .theme-check{flex:0 0 auto;margin-left:4px;color:var(--theme-accent)}
 .mobile-scrim{color:transparent}
+@media(min-width:761px){.menu-toggle{display:grid;width:30px;height:30px;flex:0 0 30px}.sidebar{transition:width .18s ease,flex-basis .18s ease,padding .18s ease}.sidebar-collapsed .sidebar{width:0;flex-basis:0;padding-left:0;padding-right:0;border-right:0;overflow:hidden}.sidebar-collapsed .sidebar>*{visibility:hidden}}
 @keyframes theme-in{from{opacity:0;transform:translateY(-5px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
 @media(max-width:760px){.theme-trigger{width:34px;height:34px}.theme-popover{top:45px;right:-2px;width:min(360px,calc(100vw - 20px))}.theme-option{min-height:62px}.theme-swatch{width:42px;height:42px;flex-basis:42px}.theme-swatch i{width:21px;height:21px}}
 

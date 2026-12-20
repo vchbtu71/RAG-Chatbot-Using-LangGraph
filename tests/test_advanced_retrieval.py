@@ -11,7 +11,7 @@ from qdrant_client import QdrantClient, models
 
 import document_index
 from document_index import reciprocal_rank_fusion, search
-from langgraph_rag_backend import QueryRewrite, rewrite_query
+from langgraph_rag_backend import IntentDecision, QueryRewrite, classify_intent, rewrite_query
 from workspace import db, initialize, rows
 
 
@@ -134,6 +134,13 @@ class AdvancedRetrievalTests(unittest.TestCase):
         self.assertTrue(baseline)
         self.assertEqual(baseline[0]["metadata"]["retrieval_pipeline"],"dense")
         self.assertEqual(baseline[0]["metadata"]["embedding_model"],document_index.DENSE)
+
+    def test_selected_document_scope_filters_server_authorized_retrieval_scope(self):
+        state = {"messages": [HumanMessage(content="Compare the uploaded documents.")]}
+        config = {"configurable": {"thread_id": "thread", "user_id": "owner", "document_ids": ["doc2"]}}
+        with patch("langgraph_rag_backend._invoke_structured", return_value=IntentDecision(route="documents")):
+            result = classify_intent(state, config)
+        self.assertEqual(result["authorized_document_scope"], ["doc2"])
 
     def test_rrf_deduplicates_a_chunk_returned_by_both_branches(self):
         candidate={"doc":"doc1","page":2,"body":"same","chunk_id":"c","qdrant_score":0.8}
