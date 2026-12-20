@@ -49,8 +49,14 @@ def export_error_details(exc):
             "cause_type": type(cause).__name__ if cause else None,
             "http_status": status}
 
+def _silence_sdk_logging():
+    # The SDK logs full feedback exceptions before re-raising. Its response
+    # body may include private data; retain only our sanitized failure record.
+    logging.getLogger("langsmith.client").disabled = True
+
 def _worker():
     from langsmith import Client
+    _silence_sdk_logging()
     client = None
     while True:
         method, payload = _QUEUE.get()
