@@ -186,3 +186,11 @@ Advance each phase only after demonstrating its acceptance criteria. Establish b
 Phase 6 (LangSmith observability and agent tracing) is closed as implementation-complete for current project scope. The 7/7 local observability tests passed. Hosted LangSmith trace visibility remains pending because prior exports returned HTTP 403.
 
 Phase 7 is now the active workstream: **Multi-document intelligence and advanced document processing**. Existing multi-document retrieval, page-aware citations, PDF preview, OCR/image processing, office-document parsing, and hybrid retrieval remain in place. Work in this phase should target verified gaps in cross-document evidence handling and document extraction coverage without changing the Phase 6 observability architecture. No phase-7 acceptance result is claimed yet.
+
+## Phase 7: Multi-document intelligence and advanced document processing
+
+Current implementation supports multiple owner-scoped documents in a conversation, UUID document and stable chunk IDs, ready-only hybrid retrieval across the conversation, dense/sparse RRF, optional reranking, page-aware source metadata, citations, PDF page preview, individual deletion, and document retry. The document manager is available in the workspace sidebar. PDF extraction uses PyMuPDF with OCR for pages where text extraction returns empty; office, table, image, CSV, HTML and text parsers remain as implemented.
+
+Phase 7 is **partially implemented, not complete**. Current chat retrieval includes all ready documents in the conversation; per-question document selection is not implemented. Docling is not installed or used by the current repository. Scanned and complex-layout coverage has not been verified with representative fixtures, and extraction does not expose reliable per-stage progress. These items require explicit scope and representative files before they can be marked complete.
+
+Verification for the sidebar restoration: frontend tests passed (3/3), Vite production build passed, and focused document/retrieval backend tests passed (35/35). These tests do not establish hosted multi-account isolation or broad scanned-document quality.
