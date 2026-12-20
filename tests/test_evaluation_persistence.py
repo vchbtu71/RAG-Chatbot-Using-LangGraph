@@ -33,6 +33,9 @@ class EvaluationPersistenceTests(unittest.TestCase):
             answer="The document says hello.",
             contexts=[RetrievedContext(content="Exact source context", metadata={"page": 4})],
             grounding_valid=True,
+            selected_route="documents",
+            retrieval_status="retrieved",
+            retrieval_counts={"dense":3,"sparse":2,"rrf":3,"reranked":2,"context_accepted":2},
         )
 
     def tearDown(self) -> None:
@@ -99,6 +102,14 @@ class EvaluationPersistenceTests(unittest.TestCase):
     def test_grounding_result_is_persisted_with_the_answer_snapshot(self) -> None:
         restored = persistence.get_answer_snapshot(self.answer_id, self.conversation_id)
         self.assertIs(restored.grounding_valid, True)
+
+    def test_retrieval_route_status_and_stage_counts_persist_with_exact_contexts(self) -> None:
+        restored = persistence.get_answer_snapshot(self.answer_id,self.conversation_id)
+        self.assertEqual(restored.selected_route,"documents")
+        self.assertEqual(restored.retrieval_status,"retrieved")
+        self.assertEqual(restored.retrieval_counts["dense"],3)
+        self.assertEqual(restored.retrieval_counts["context_accepted"],2)
+        self.assertEqual(restored.contexts[0].content,"Exact source context")
 
     def test_result_and_reference_persist_after_connection_reopen(self) -> None:
         run, original = self.create_final_run(self.answer_id, self.conversation_id)
@@ -248,6 +259,7 @@ class EvaluationPersistenceTests(unittest.TestCase):
 
         self.assertEqual(restored.contexts[0].content, "old captured context")
         self.assertIsNone(restored.grounding_valid)
+        self.assertEqual(restored.retrieved_chunk_count,1)
         self.assertTrue(results_table_exists)
 
 

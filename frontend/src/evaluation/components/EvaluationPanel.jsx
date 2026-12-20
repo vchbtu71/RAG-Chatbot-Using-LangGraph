@@ -162,7 +162,10 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
             </section>
 
             <EvaluationRunHistory runs={runs} selectedId={selectedId} onSelect={setSelectedId} />
-            <RetrievedContextList contexts={snapshot?.contexts || []} />
+            <RetrievedContextList contexts={snapshot?.contexts || []}
+              retrievalStatus={snapshot?.retrieval_status || answer.retrieval_status}
+              retrievalCounts={snapshot?.retrieval_counts || answer.retrieval_counts || {}}
+              retrievedChunkCount={snapshot?.retrieved_chunk_count ?? answer.retrieved_chunk_count} />
             <Analytics />
           </>
         )}

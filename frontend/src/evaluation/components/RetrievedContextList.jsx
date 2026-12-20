@@ -3,17 +3,33 @@ function metadataValue(metadata, names) {
   return key ? metadata[key] : null;
 }
 
-export default function RetrievedContextList({ contexts = [] }) {
+export default function RetrievedContextList({ contexts = [], retrievalStatus, retrievalCounts = {}, retrievedChunkCount }) {
+  const chunkCount = Number.isInteger(retrievedChunkCount) ? retrievedChunkCount : contexts.length;
+  const emptyMessage = {
+    not_performed: "No document retrieval performed for this answer.",
+    failed: "Document retrieval failed. No retrieved chunks are available.",
+    no_documents: "No ready selected documents were available for retrieval.",
+    no_results: "Document retrieval completed but found no matching chunks.",
+    insufficient_evidence: "Chunks were retrieved, but they did not provide enough evidence to answer.",
+  }[retrievalStatus] || "No context chunks were captured for this answer.";
+  const stageSummary = [
+    ["Dense", retrievalCounts.dense], ["Sparse", retrievalCounts.sparse],
+    ["RRF", retrievalCounts.rrf], ["Reranked", retrievalCounts.reranked],
+    ["Evidence", retrievalCounts.context_accepted],
+  ].filter(([, count]) => Number.isFinite(count));
   return (
     <section className="evaluation-section">
       <div className="evaluation-section-heading">
-        <h3>Retrieved contexts</h3><span>{contexts.length} chunks</span>
+        <h3>Retrieved contexts</h3><span>{chunkCount} {chunkCount === 1 ? "chunk" : "chunks"}</span>
       </div>
+      {stageSummary.length > 0 && <p className="evaluation-muted" aria-label="Retrieval stage counts">
+        {stageSummary.map(([name, count]) => `${name} ${count}`).join(" · ")}
+      </p>}
       {contexts.length === 0 ? (
-        <p className="evaluation-muted">No context chunks were captured for this answer.</p>
+        <p className="evaluation-muted">{emptyMessage}</p>
       ) : contexts.map((context, index) => {
         const metadata = context.metadata || {};
-        const source = metadataValue(metadata, ["source", "filename", "file_name", "document"]);
+        const source = metadataValue(metadata, ["source", "source_file", "source_filename", "filename", "file_name", "document"]);
         const page = metadataValue(metadata, ["page", "page_number"]);
         const score = metadataValue(metadata, ["score", "relevance_score", "qdrant_score"]);
         return (

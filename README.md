@@ -1,5 +1,11 @@
 # ContextIQ
 
+## Final review and interview material
+
+- [Final architecture, workflows, trade-offs, deployment and verification limits](docs/FINAL_ARCHITECTURE.md)
+- [AI/GenAI/Agentic AI interview guide and evidence-based resume bullets](docs/INTERVIEW_GUIDE.md)
+- [Reproducible evaluation benchmark and actual measurements](evaluation/BENCHMARK.md)
+
 ContextIQ is an adaptive document research assistant. Upload several documents, ask questions across them, and open cited PDF pages beside an answer. The app keeps the original React themes and supports English and Roman Hinglish.
 
 ## Run locally
@@ -97,6 +103,13 @@ Set `PHASE1_TEST_DATABASE_URL` to a **disposable test database** to include the 
 Remove the now-unused `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` and `AUTH_FRONTEND_URL` variables from the Render service's Environment page. The current code does not read them. Do not delete the Google Cloud OAuth client or database records unless you have separately confirmed they are no longer needed.
 
 The [benchmark report](evaluation/BENCHMARK.md) documents the versioned 61-case suite and measured A/B/C retrieval results. Run `uv run python -m evaluation.benchmark --limit 250 --baseline-repeats 2` to write JSON/CSV results and refresh the Evaluation → Benchmark dashboard. Add `--agentic` to measure the adaptive graph and `--ragas` to generate/judge answers; both make external provider calls and may incur charges. Use `--offset`, `--limit` and `--ragas-arms` for explicit quota-limited batches. The Agentic/RAGAS smoke report has one case with all five metrics; it is not a full comparison. These measurements are local synthetic-corpus results, not hosted Render performance. Human review annotations are pending in `evaluation/datasets/human_review_template.csv`; do not treat model-judge reliability as validated until that representative sample is reviewed. See [evaluation guide](evaluation/README.md) for the RAGAS metrics and exact snapshot workflow.
+
+## Final acceptance evidence (December 21, 2026)
+
+- Backend regression: **144 passed, 1 skipped, 0 failed**; the skipped test requires a disposable PostgreSQL database. Frontend: **13 passed, 0 failed**. The Vite production build passed. Exact commands and warnings are in [docs/TESTING.md](docs/TESTING.md).
+- A real local provider smoke used configured Qdrant and Groq services with the two-page `docs/assets/citation-demo.pdf`. Upload reached `ready` with two chunks. Explicit and vague questions with the PDF selected retrieved two chunks, passed grounding, and cited `northstar-annual-report.pdf` on pages 2 and 1. History retained the source contexts and count. General chat without selected documents completed on retry with no document retrieval.
+- One real RAGAS evaluation completed on the explicit answer's stored snapshot: Faithfulness 1.0, Answer Relevancy 0.990586, Context Precision 0.9999999999, Context Recall 1.0, and Answer Correctness 0.641282. This is a single-answer diagnostic, not a benchmark or a general quality claim. Full adaptive/four-arm comparison remains future scope.
+- At the initial deployment check, Vercel home returned HTTP 200 and Render `/api/health` returned HTTP 200, but Render `/api/ready` returned HTTP 404. Hosted chat/upload/evaluation was not verified against a matching API deployment. Windows browser automation could not start its helper, so no real-browser visual verification is claimed.
 
 ## Agent observability
 

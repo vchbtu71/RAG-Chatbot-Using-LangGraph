@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BackendReadinessGate, WorkspaceApp } from "../src/App.jsx";
 import BenchmarkDashboard from "../src/evaluation/components/BenchmarkDashboard.jsx";
+import RetrievedContextList from "../src/evaluation/components/RetrievedContextList.jsx";
 
 const { apiMock, initializeSessionMock, streamAnswerMock, getLatestBenchmarkMock, downloadCsvMock } = vi.hoisted(() => ({
   apiMock: vi.fn(),
@@ -210,5 +211,30 @@ describe("evaluation dashboard controls", () => {
     expect(JSON.parse(await created.at(-1).text()).queries[0].pipeline).toBe("hybrid_rrf");
     fireEvent.click(screen.getByRole("button", { name: "Export benchmark CSV" }));
     await waitFor(async () => expect(await created.at(-1).text()).toContain("hybrid-case"));
+  });
+});
+
+describe("answer retrieval evidence display", () => {
+  it("distinguishes general answers from completed retrieval with no results", () => {
+    const { rerender } = render(<RetrievedContextList contexts={[]} retrievalStatus="not_performed" />);
+    expect(screen.getByText("No document retrieval performed for this answer.")).toBeInTheDocument();
+    rerender(<RetrievedContextList contexts={[]} retrievalStatus="no_results" />);
+    expect(screen.getByText("Document retrieval completed but found no matching chunks.")).toBeInTheDocument();
+    rerender(<RetrievedContextList contexts={[]} retrievalStatus="failed" />);
+    expect(screen.getByText("Document retrieval failed. No retrieved chunks are available.")).toBeInTheDocument();
+  });
+
+  it("renders the saved chunk count, source page, and retrieval stage counts", () => {
+    render(<RetrievedContextList retrievalStatus="retrieved"
+      retrievalCounts={{ dense: 4, sparse: 3, rrf: 5, reranked: 2, context_accepted: 2 }}
+      retrievedChunkCount={1}
+      contexts={[{ content: "The source says revenue increased.", metadata: {
+        source_file: "annual-report.pdf", page_number: 7, score: 0.82,
+      } }]} />);
+    expect(screen.getByText("1 chunk")).toBeInTheDocument();
+    expect(screen.getByText("Dense 4 · Sparse 3 · RRF 5 · Reranked 2 · Evidence 2")).toBeInTheDocument();
+    expect(screen.getByText("annual-report.pdf")).toBeInTheDocument();
+    expect(screen.getByText("Page: 7")).toBeInTheDocument();
+    expect(screen.getByText("The source says revenue increased.")).toBeInTheDocument();
   });
 });

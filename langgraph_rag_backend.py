@@ -176,6 +176,8 @@ class ChatState(TypedDict, total=False):
     needs_additional_evidence: bool
     retry_generation: bool
     evidence: list[dict[str, Any]]  # backward-compatible evaluation snapshot field
+    retrieval_status: str
+    retrieval_counts: dict[str, int]
 
 
 @lru_cache(maxsize=8)
@@ -283,7 +285,8 @@ def classify_intent(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
                 "citation_ids": [], "grounding_valid": False, "retrieval_retry_count": 0,
                 "generation_retry_count": 0, "searched_queries": [], "tool_execution_results": [], "errors": [],
                 "error_status": "", "termination_status": "running", "retry_generation": False,
-                "clarification_question": "What would you like help with?", "needs_additional_evidence": False}
+                "clarification_question": "What would you like help with?", "needs_additional_evidence": False,
+                "retrieval_status":"not_performed","retrieval_counts":{}}
 
     thread_id = config.get("configurable", {}).get("thread_id")
     user_id = config.get("configurable", {}).get("user_id")
@@ -319,6 +322,12 @@ def classify_intent(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
     except Exception as exc:
         LOG.warning("Intent classification failed (%s); applying deterministic fallback", type(exc).__name__)
         selected = fallback
+    # An explicit, authorized document selection is a request to ground ordinary
+    # questions in those files. Do not let a model's generic or speculative web
+    # route bypass the selected corpus; explicit current/web requests still use
+    # the web tool based on the deterministic fallback.
+    if requested_scope and selected in {"general", "web"} and fallback != "web":
+        selected = "documents"
     if fallback == "documents" and not ready_docs and selected == "general":
         selected = "documents"
     if selected == "clarification":
@@ -332,6 +341,8 @@ def classify_intent(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
         "grounding_valid": False, "retrieval_retry_count": 0, "generation_retry_count": 0,
         "tool_execution_results": [], "searched_queries": [], "errors": [], "error_status": "", "termination_status": "running",
         "clarification_question": clarification, "needs_additional_evidence": False, "retry_generation": False,
+        "retrieval_status":"pending" if selected in {"documents","resume"} else "not_performed",
+        "retrieval_counts":{},
     }
 
 
@@ -373,14 +384,21 @@ def resume_evidence() -> list[dict[str, Any]]:
 def hybrid_retrieve(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
     progress(config, "activity", "Searching authorized documents")
     route = state.get("selected_route")
+    counts={"dense":0,"sparse":0,"rrf":0,"candidates":0,"retrieved":0}
+    def collect_counts(update):
+        if isinstance(update,dict):
+            counts.update({key:int(value) for key,value in update.items()
+                           if key in counts and isinstance(value,(int,float))})
     query = " ".join((state.get("rewritten_query") or state.get("original_query", "")).casefold().split())
     previous = state.get("searched_queries", [])
     if (route == "documents" and not state.get("authorized_document_scope")) or (
         route == "resume" and not RESUME.is_file()
     ):
-        return {"retrieved_documents": [], "error_status": "no_documents"}
+        return {"retrieved_documents": [], "error_status": "no_documents",
+                "retrieval_status":"no_documents","retrieval_counts":counts}
     if query in previous or (route == "resume" and previous):
-        return {"retrieved_documents": [], "error_status": "repeated_retrieval"}
+        return {"retrieved_documents": [], "error_status": "repeated_retrieval",
+                "retrieval_status":"no_results","retrieval_counts":counts}
     try:
         if route == "resume":
             contexts = resume_evidence()
@@ -393,14 +411,19 @@ def hybrid_retrieve(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
                 rerank=False, return_candidates=True,
                 document_ids=state.get("authorized_document_scope", []),
                 activity=lambda value: progress(config, "activity", value),
+                diagnostics=collect_counts,
             )
+            if route == "resume":
+                counts.update({"rrf":len(contexts),"candidates":len(contexts),"retrieved":len(contexts)})
     except Exception as exc:
         LOG.warning("Authorized retrieval failed (%s)", type(exc).__name__)
         return {"retrieved_documents": [], "reranked_documents": [], "evidence": [],
                 "error_status": "retrieval_failed",
+                "retrieval_status":"failed","retrieval_counts":counts,
                 "errors": state.get("errors", []) + ["Document retrieval was unavailable."]}
     return {"retrieved_documents": contexts, "reranked_documents": [], "evidence": [],
-            "searched_queries": [*previous, query]}
+            "searched_queries": [*previous, query],"retrieval_status":"retrieved" if contexts else "no_results",
+            "retrieval_counts":counts}
 
 
 def rerank_documents(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
@@ -412,7 +435,9 @@ def rerank_documents(state: ChatState, config: RunnableConfig) -> dict[str, Any]
     else:
         results = rerank_contexts(state.get("rewritten_query") or state.get("original_query", ""),
                                  state.get("retrieved_documents", []))
-    return {"reranked_documents": results, "evidence": results}
+    counts=dict(state.get("retrieval_counts",{}))
+    counts["reranked"]=len(results)
+    return {"reranked_documents": results, "evidence": results,"retrieval_counts":counts}
 
 
 def grade_context(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
@@ -441,7 +466,14 @@ def grade_context(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
     retries = state.get("retrieval_retry_count", 0)
     retry_limit = agent_config()["max_retrieval_retries"]
     should_retry = (not sufficient and retries < retry_limit and state.get("selected_route") != "resume")
+    counts=dict(state.get("retrieval_counts",{}))
+    counts["context_candidates"]=len(contexts)
+    counts["context_accepted"]=len(contexts) if sufficient else 0
+    retrieval_status=("failed" if state.get("error_status")=="retrieval_failed" else
+                      "no_documents" if state.get("error_status")=="no_documents" else
+                      "no_results" if not contexts else "retrieved" if sufficient else "insufficient_evidence")
     return {"context_relevance": "sufficient" if sufficient else "insufficient",
+            "retrieval_status":retrieval_status,"retrieval_counts":counts,
             "retrieval_retry_count": retries + int(should_retry),
             "needs_additional_evidence": should_retry,
             "errors": state.get("errors", []) + ([reason] if reason and not sufficient else [])}
@@ -798,6 +830,8 @@ def _instrument(fn):
                                    "selected_route": result.get("selected_route", state.get("selected_route")),
                                    "retrieval_retry_count": result.get("retrieval_retry_count", state.get("retrieval_retry_count", 0)),
                                    "generation_retry_count": result.get("generation_retry_count", state.get("generation_retry_count", 0)),
+                                   "retrieval_counts": result.get("retrieval_counts", state.get("retrieval_counts", {})),
+                                   "retrieval_status": result.get("retrieval_status", state.get("retrieval_status")),
                                    "retrieved_chunks": len(result.get("retrieved_documents", result.get("evidence", []))),
                                    "failed": bool(result.get("error_status"))})
         return result

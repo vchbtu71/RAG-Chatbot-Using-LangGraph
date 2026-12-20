@@ -124,22 +124,41 @@ class AdvancedRetrievalTests(unittest.TestCase):
             self.addCleanup(item.stop)
 
     def test_exact_keyword_and_semantic_baseline_are_authorized_and_cited(self):
-        exact=search("thread","ULTRA-UNIQUE-731",user_id="owner")
+        stage_counts={}
+        exact=search("thread","ULTRA-UNIQUE-731",user_id="owner",diagnostics=stage_counts.update)
         self.assertTrue(exact)
         self.assertEqual(exact[0]["metadata"]["document_id"],"doc1")
         self.assertEqual(exact[0]["metadata"]["chunk_id"],"chunk-exact")
         self.assertEqual(exact[0]["metadata"]["page_number"],2)
         self.assertEqual(exact[0]["metadata"]["retrieval_pipeline"],"hybrid_reranked")
+        self.assertGreater(stage_counts["dense"],0)
+        self.assertGreater(stage_counts["sparse"],0)
+        self.assertGreater(stage_counts["rrf"],0)
+        self.assertEqual(stage_counts["retrieved"],len(exact))
+        self.assertEqual(exact[0]["metadata"]["retrieval_counts"],stage_counts)
         baseline=search("thread","distinctive alpha policy code",user_id="owner",basic=True)
         self.assertTrue(baseline)
         self.assertEqual(baseline[0]["metadata"]["retrieval_pipeline"],"dense")
         self.assertEqual(baseline[0]["metadata"]["embedding_model"],document_index.DENSE)
+        selected=search("thread","ULTRA-UNIQUE-731",user_id="owner",document_ids=["doc2"],rerank=False)
+        self.assertTrue(selected)
+        self.assertEqual({item["metadata"]["document_id"] for item in selected},{"doc2"})
+        compared=search("thread","ULTRA-UNIQUE-731",user_id="owner",document_ids=["doc1","doc2"],rerank=False)
+        self.assertEqual({item["metadata"]["document_id"] for item in compared},{"doc1","doc2"})
 
     def test_selected_document_scope_filters_server_authorized_retrieval_scope(self):
         state = {"messages": [HumanMessage(content="Compare the uploaded documents.")]}
         config = {"configurable": {"thread_id": "thread", "user_id": "owner", "document_ids": ["doc2"]}}
         with patch("langgraph_rag_backend._invoke_structured", return_value=IntentDecision(route="documents")):
             result = classify_intent(state, config)
+        self.assertEqual(result["authorized_document_scope"], ["doc2"])
+
+    def test_selected_document_question_does_not_take_speculative_web_route(self):
+        state = {"messages": [HumanMessage(content="What was Northstar Systems revenue in fiscal 2025?")]}
+        config = {"configurable": {"thread_id": "thread", "user_id": "owner", "document_ids": ["doc2"]}}
+        with patch("langgraph_rag_backend._invoke_structured", return_value=IntentDecision(route="web")):
+            result = classify_intent(state, config)
+        self.assertEqual(result["selected_route"], "documents")
         self.assertEqual(result["authorized_document_scope"], ["doc2"])
 
     def test_rrf_deduplicates_a_chunk_returned_by_both_branches(self):
@@ -256,17 +275,32 @@ class AdvancedRetrievalTests(unittest.TestCase):
             conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) "
                          "VALUES (?,'thread','annual-report.pdf','queued',?,0)",(doc_id,body))
         vector=SimpleNamespace(tolist=lambda:[1.0]+[0.0]*383)
-        sparse=SimpleNamespace(indices=[22],values=[0.7])
+        sparse_provider=document_index.HashedBM25Sparse()
         with patch("document_index.dense_model",return_value=SimpleNamespace(
-                passage_embed=lambda texts,**_kwargs:iter([vector for _ in texts]))), patch(
-                "document_index.sparse_model",return_value=SimpleNamespace(
-                    embed=lambda texts:iter([sparse for _ in texts]))):
+                passage_embed=lambda texts,**_kwargs:iter([vector for _ in texts]),
+                query_embed=lambda _text,**_kwargs:iter([vector]))), patch(
+                "document_index.sparse_model",return_value=sparse_provider):
             document_index.index_document(doc_id)
         points,_=self.qdrant.scroll(document_index.COLLECTION,with_payload=True,with_vectors=True)
         indexed=[point.payload for point in points if point.payload.get("document_id")==doc_id]
         self.assertEqual({item["page_number"] for item in indexed},{1,2})
         self.assertEqual({item["section"] for item in indexed},set(sections.values()))
         self.assertEqual(len({item["chunk_id"] for item in indexed}),len(indexed))
+        stage_counts={}
+        with patch("document_index.dense_model",return_value=SimpleNamespace(
+                query_embed=lambda _text,**_kwargs:iter([vector]))), patch(
+                "document_index.sparse_model",return_value=sparse_provider):
+            retrieved=document_index.search("thread","Revenue was 120 million in the second year.",
+                user_id="owner",document_ids=[doc_id],return_candidates=True,rerank=False,
+                diagnostics=stage_counts.update)
+        self.assertTrue(retrieved)
+        page_two=next(item for item in retrieved if item["metadata"]["page_number"]==2)
+        self.assertIn("Revenue was 120 million in the second year.",page_two["content"])
+        self.assertEqual(page_two["metadata"]["document_id"],doc_id)
+        self.assertGreater(stage_counts["dense"],0)
+        self.assertGreater(stage_counts["sparse"],0)
+        self.assertGreater(stage_counts["rrf"],0)
+        self.assertEqual(stage_counts["retrieved"],len(retrieved))
 
     def test_low_memory_indexing_embeds_and_persists_one_chunk_at_a_time(self):
         doc_id=str(uuid4())

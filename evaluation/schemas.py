@@ -24,6 +24,10 @@ class AnswerSnapshot(BaseModel):
     answer: str
     contexts: list[RetrievedContext] = Field(default_factory=list)
     grounding_valid: bool | None = None
+    selected_route: str | None = None
+    retrieval_status: str | None = None
+    retrieval_counts: dict[str, int] = Field(default_factory=dict)
+    retrieved_chunk_count: int = 0
     captured_at: datetime
 
 

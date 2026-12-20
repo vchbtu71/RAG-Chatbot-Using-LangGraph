@@ -312,6 +312,10 @@ def history(thread_id: str):
             messages.append({"role":"assistant","content":snap.answer if snap else item.text,"answer_id":item.id,
                              "sources":snap.contexts if snap else [],
                              "grounding_valid":snap.grounding_valid if snap else None,
+                             "selected_route":snap.selected_route if snap else None,
+                             "retrieval_status":snap.retrieval_status if snap else None,
+                             "retrieval_counts":snap.retrieval_counts if snap else {},
+                             "retrieved_chunk_count":snap.retrieved_chunk_count if snap else 0,
                              "evaluation_available":bool(snap and snap.contexts)})
     docs = doc_list(thread_id)
     return {"id":thread_id,"messages":messages,"documents":docs,"document":docs[-1] if docs else {}}
@@ -624,8 +628,15 @@ def run_turn(uid, thread, body, listener, request_id=None):
         grounding_valid = result.get("grounding_valid")
         if not isinstance(grounding_valid, bool):
             grounding_valid = None
+        selected_route=result.get("selected_route")
+        retrieval_status=result.get("retrieval_status") or ("retrieved" if contexts else "not_performed")
+        retrieval_counts=result.get("retrieval_counts")
+        if not isinstance(retrieval_counts,dict):
+            retrieval_counts={"retrieved":len(contexts)}
         evaluations.save_answer_snapshot(answer_id=answer.id,conversation_id=thread,question=body.message,
-                                         answer=answer.text,contexts=contexts,grounding_valid=grounding_valid)
+                                         answer=answer.text,contexts=contexts,grounding_valid=grounding_valid,
+                                         selected_route=selected_route,retrieval_status=retrieval_status,
+                                         retrieval_counts=retrieval_counts)
         latency = round(1000*(time.perf_counter()-started))
         counts = list(meter.usage_metadata.values())
         inp = sum(m["input_tokens"] for m in counts) if counts else None
@@ -640,6 +651,8 @@ def run_turn(uid, thread, body, listener, request_id=None):
             conn.execute("UPDATE threads SET title=? WHERE id=? AND title='New chat'",(body.message.strip()[:48],thread))
         return {"answer":answer.text,"answer_id":answer.id,"sources":[c.model_dump() for c in contexts],
                 "grounding_valid":grounding_valid,
+                "selected_route":selected_route,"retrieval_status":retrieval_status,
+                "retrieval_counts":retrieval_counts,"retrieved_chunk_count":len(contexts),
                 "evaluation_available":bool(contexts),"latency_ms":latency,"input_tokens":inp,
                 "output_tokens":out,"cost_usd":cost,"node_trace":trace,"generation_trace_id":observer.run_id}
 

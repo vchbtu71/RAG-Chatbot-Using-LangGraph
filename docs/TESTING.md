@@ -40,9 +40,26 @@ Never point this variable at a production database. Redis outage/fallback behavi
 
 RAGAS benchmarking is separate from deterministic software tests. Use the evaluation and benchmark instructions in [PERFORMANCE_OPTIMIZATION.md](PERFORMANCE_OPTIMIZATION.md) and the evaluation documentation; provider-backed evaluation may require credentials and incur usage costs. Do not interpret a small diagnostic evaluation as a quality benchmark.
 
-## Current measured verification
+## Latest final-acceptance verification (December 21, 2026)
 
-Run recorded on December 21, 2026, after adding the tests described below:
+The latest full local regression run, after correcting selected-document routing when the intent model chose a speculative web path, was:
+
+- Backend: `uv run python -m pytest -q -rs` — **144 passed, 1 skipped, 0 failed**, 4 warnings, 32.28 seconds; exit code 0. The skipped PostgreSQL test requires a disposable database.
+- Frontend: `npm.cmd test` — **13 passed, 0 failed** (10 Vitest/React Testing Library component tests and 3 Node tests); exit code 0.
+- Production build: `npm.cmd run build` — **passed**, Vite 8.4.0, 1.11 seconds; exit code 0.
+- Focused routing regression: `uv run python -m pytest -q tests/test_advanced_retrieval.py::AdvancedRetrievalTests::test_selected_document_question_does_not_take_speculative_web_route` — **1 passed**, exit code 0.
+
+Provider-backed local acceptance used the configured Qdrant and Groq services with a temporary isolated workspace and the two-page `docs/assets/citation-demo.pdf`. Upload returned HTTP 202 and reached `ready` with two chunks. The explicit and vague selected-document questions each used the document route, retrieved two chunks, passed grounding, and cited the uploaded PDF on pages 2 and 1. Snapshot/history verification retained the two source contexts and count. A no-document general question succeeded on retry with route `general`, `retrieval_status=not_performed`, zero chunks, and zero sources. One transient Groq rate limit occurred during a burst; a later request succeeded. Temporary test conversations were deleted.
+
+One real RAGAS evaluation ran on the post-fix explicit document answer's stored snapshot: Faithfulness 1.0, Answer Relevancy 0.990586, Context Precision 0.9999999999, Context Recall 1.0, and Answer Correctness 0.641282. This is a single-answer diagnostic, not a benchmark or an accuracy claim. See [BENCHMARK.md](../evaluation/BENCHMARK.md).
+
+Deployment/browser status at this verification point: public Vercel home returned HTTP 200 and the Render `/api/health` endpoint returned HTTP 200, but Render `/api/ready` returned HTTP 404. The hosted API deployment therefore did not match the local readiness contract; no hosted upload/chat/evaluation smoke is claimed. The Windows browser automation helper failed to start with `The system cannot find the path specified`; no visual browser verification is claimed. Recheck after the final Git push/deploy and follow the manual checklist below if the helper remains unavailable.
+
+The Windows `uv run pytest -q -rs` console-entry invocation first failed collection because the repository root was absent from that invocation's import path. The full suite was rerun with the project-root-safe `uv run python -m pytest -q -rs` command above and passed; this invocation issue was not a test failure.
+
+## Previous coverage measurement
+
+Earlier run recorded on December 21, 2026, after adding the tests described below:
 
 - Backend command: `uv run python -m pytest -q -rs --cov --cov-report=term-missing --cov-report=html:htmlcov`
 - Backend result: **130 passed, 1 skipped, 0 failed**, 4 warnings, 116.20 seconds; exit code 0.

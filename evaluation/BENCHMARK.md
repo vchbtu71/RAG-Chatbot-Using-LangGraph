@@ -83,3 +83,39 @@ The following items are future scope rather than current acceptance requirements
 - Validate LLM-as-a-judge reliability against independent human annotations and report judge failures and metric availability.
 
 Existing smoke and retrieval reports are retained as the measurements they are; they are not substitutes for the future full comparison or human validation.
+
+## Final verification rerun (December 21, 2026)
+
+The following second full local A/B/C retrieval run completed in this review. It used the same 61-case synthetic suite and 58 cases with relevance labels, on the local Windows host with local Qdrant, cached dense model and cached cross-encoder. The historical `reports/latest.json` values above are a separate run; do not combine run means.
+
+Reproduction command:
+
+```powershell
+uv run python -m evaluation.benchmark --limit 61 --baseline-repeats 2 --output .data/final-review-benchmark.json
+```
+
+The runner also wrote `.data/final-review-benchmark.csv`. These outputs are local ignored artifacts and were not committed. Results from the completed JSON report:
+
+| Arm | Hit@1 | Recall@5 | MRR@5 | Mean retrieval | p50 | p95 | Dense | Sparse | Rerank |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A · Dense | 98.3% | 100.0% | 0.9914 | 21.0 ms | 19.5 ms | 25.8 ms | 11.5 ms | n/a | n/a |
+| B · Hybrid + RRF | 96.6% | 98.3% | 0.9741 | 21.0 ms | 19.3 ms | 27.7 ms | 11.6 ms | 1.3 ms | n/a |
+| C · Hybrid + reranking | 98.3% | 100.0% | 0.9914 | 186.9 ms | 175.2 ms | 259.2 ms | 12.0 ms | 1.2 ms | 165.8 ms |
+
+On this run, C restored A's top-rank/Recall@5 values relative to B, and added about 165.9 ms mean retrieval time over B. The small synthetic set does not establish a robust production speedup or general answer-quality improvement. These retrieval-only values do not measure faithfulness, answer relevancy, context precision/recall, citation correctness, routing, task completion, generation tokens or generation cost.
+
+An explicit one-case D + RAGAS attempt on this date did not complete a successful adaptive answer: the provider returned an API error and the runner recorded an incomplete run. Metrics produced against its fallback/clarification result are not treated as quality scores. A prior December 19 one-case smoke report remains a diagnostic only; neither is a full A/B/C/D comparison. Therefore no full four-arm benchmark or aggregate D quality claim is available.
+
+## Live single-answer RAGAS diagnostic (December 21, 2026)
+
+After fixing a live route defect where the intent model sent an ordinary question about an explicitly selected PDF to web search, a provider-backed local acceptance run used the configured Qdrant and Groq services with `docs/assets/citation-demo.pdf`. The uploaded two-page PDF reached `ready` and had two indexed chunks. The explicit fiscal-2025 question used the documents route; dense=2, sparse=2, RRF=2, reranked=2, context candidates=2, accepted contexts=2. Grounding validation succeeded and the returned citations named `northstar-annual-report.pdf`, pages 2 and 1. The stored answer snapshot was used for this RAGAS evaluation; retrieval was not repeated.
+
+| Metric | Actual single-answer score | Status |
+| --- | ---: | --- |
+| Faithfulness | 1.0 | completed |
+| Answer Relevancy | 0.990586 | completed |
+| Context Precision | 0.9999999999 | completed |
+| Context Recall | 1.0 | completed |
+| Answer Correctness | 0.641282 | completed |
+
+This is one real answer scored by the configured RAGAS judge. It is a diagnostic only, not an aggregate score, four-arm comparison, measured improvement, or estimate of general system quality. The preceding pre-fix attempt used unrelated web results for the selected-document question; its document-context metrics were zero and that result is not included above.

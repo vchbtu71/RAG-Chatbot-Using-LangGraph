@@ -490,7 +490,7 @@ def recover_interrupted_indexes():
 
 
 def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
-           return_candidates=False, document_ids=None, activity=lambda _:None):
+           return_candidates=False, document_ids=None, activity=lambda _:None, diagnostics=None):
     retrieval_started=time.perf_counter()
     check_owner(user_id, thread)
     docs = rows("SELECT id,filename,vector_version,embedding_model FROM docs WHERE thread=? AND status='ready' ORDER BY id", (thread,))
@@ -499,13 +499,15 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
         docs = [document for document in docs if document["id"] in allowed_ids]
     names = {d["id"]:d["filename"] for d in docs}
     if not names:
+        if diagnostics:
+            diagnostics({"dense":0,"sparse":0,"rrf":0,"candidates":0,"retrieved":0})
         return []
     hybrid_names={d["id"]:d["filename"] for d in docs
                   if d["vector_version"]>=VECTOR_VERSION and d["embedding_model"]==DENSE}
     legacy_names={d["id"]:d["filename"] for d in docs
                   if d["vector_version"]<VECTOR_VERSION or d["embedding_model"]!=DENSE}
     config = retrieval_config()
-    cache_key = "contextiq:search:v3:" + hashlib.sha256(json.dumps([user_id,thread,
+    cache_key = "contextiq:search:v4:" + hashlib.sha256(json.dumps([user_id,thread,
         [(d["id"],d["vector_version"],d["embedding_model"]) for d in docs],question,expanded,basic,rerank,
         return_candidates,config]).encode()).hexdigest()
     if os.getenv("REDIS_URL"):
@@ -513,7 +515,11 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
             hit = cache().get(cache_key)
             if hit:
                 activity("Using cached retrieval")
-                return json.loads(hit)
+                cached = json.loads(hit)
+                if diagnostics:
+                    counts = cached[0].get("metadata",{}).get("retrieval_counts") if cached else None
+                    diagnostics(counts or {"dense":0,"sparse":0,"rrf":0,"candidates":0,"retrieved":len(cached)})
+                return cached
         except Exception:
             LOG.warning("Retrieval cache unavailable")
     query = expanded or question
@@ -534,7 +540,9 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
         legacy_dense_results=legacy_dense(query,thread,user_id,version_one_names,
                                           config["final_k"] if basic else config["dense_k"])
     dense_ms=1000*(time.perf_counter()-dense_started)
+    dense_count=len(dense_results)+len(legacy_dense_results)
     sparse_ms=0.0
+    legacy_sparse_results=[]
     if basic:
         fused = sorted(dense_results+legacy_dense_results,key=lambda item:item["qdrant_score"],reverse=True)
         for rank,item in enumerate(fused,1):
@@ -556,10 +564,13 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
         sparse_ms=1000*(time.perf_counter()-sparse_started)
         # During collection migration, the old collection remains searchable until all retained
         # documents are reindexed. Its dense and authorized lexical legs retain the old behavior.
+        legacy_sparse_results=lexical_legacy(query,thread,user_id,legacy_names,config["sparse_k"])
         fused = reciprocal_rank_fusion(dense_results,sparse_results,config["rrf_k"],
-            extra_branches=[legacy_dense_results,
-                            lexical_legacy(query,thread,user_id,legacy_names,config["sparse_k"])])
+            extra_branches=[legacy_dense_results,legacy_sparse_results])
+    sparse_count=(0 if basic else len(sparse_results)+len(legacy_sparse_results))
+    rrf_count=len(fused)
     fused = fused[:config["candidates"] if not basic else config["final_k"]]
+    candidate_count=len(fused)
     rerank_scores = {}
     rerank_ms=0.0
     reranking_enabled=(not basic and not return_candidates and rerank is not False
@@ -587,6 +598,9 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
             rerank_ms=1000*(time.perf_counter()-rerank_started)
     total_ms=1000*(time.perf_counter()-retrieval_started)
     result_limit = config["candidates"] if return_candidates and not basic else config["final_k"]
+    retrieved_count=min(len(fused),result_limit)
+    retrieval_counts={"dense":dense_count,"sparse":sparse_count,"rrf":rrf_count,
+                      "candidates":candidate_count,"retrieved":retrieved_count}
     result = [{"content":item["body"],"metadata":{
         "document_id":item["doc"],"chunk_id":item["chunk_id"],"source_file":item["filename"],
         "source_filename":item["filename"],"page":item["page"],"page_number":item["page"],
@@ -599,9 +613,12 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
         "dense_latency_ms":round(dense_ms,3),"sparse_latency_ms":round(sparse_ms,3),
         "rerank_latency_ms":round(rerank_ms,3),"retrieval_latency_ms":round(total_ms,3),
         "embedding_model":DENSE,"embedding_dimension":EMBEDDING_DIMENSIONS[DENSE],
+        "retrieval_counts":retrieval_counts,
         "chunk_size":1000,"chunk_overlap":160,"candidate_k":config["candidates"],
         "final_k":config["final_k"],
     }} for rank,item in enumerate(fused[:result_limit],1)]
+    if diagnostics:
+        diagnostics(retrieval_counts)
     if os.getenv("REDIS_URL"):
         try:
             cache().setex(cache_key, 300, json.dumps(result))

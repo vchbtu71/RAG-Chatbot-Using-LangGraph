@@ -5,7 +5,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pymupdf
 from fastapi.testclient import TestClient
@@ -286,6 +286,226 @@ class WorkspaceApiTests(unittest.TestCase):
         self.assertEqual(self.client.put(self.base+f"/feedback/{answer}",headers=self.owner,
                                         json={"rating":"helpful"}).status_code,200)
         self.assertEqual(self.client.get("/api/analytics",headers=self.owner).json()["feedback"],1)
+
+    def test_explicit_document_selection_is_retrieved_even_for_vague_question(self):
+        evidence = [{"content":"The handbook focuses on incident response.",
+                     "metadata":{"document_id":"selected-doc","chunk_id":"selected-chunk",
+                                 "source_file":"handbook.pdf","page_number":3}}]
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,vector_version,embedding_model) "
+                         "VALUES ('selected-doc',?,'handbook.pdf','ready',2,?)",(self.thread,DENSE))
+        from langgraph_rag_backend import ContextGrade, GroundingCheck, IntentDecision
+
+        def structured(_config,schema,_instruction,_payload):
+            if schema is IntentDecision:
+                # A vague question may be classified as general by the model,
+                # but an explicit selected-document scope must still be honored.
+                return IntentDecision(route="general")
+            if schema is ContextGrade:
+                return ContextGrade(sufficient=True)
+            if schema is GroundingCheck:
+                return GroundingCheck(grounded=True,supported_citation_ids=[1])
+            raise AssertionError(schema)
+
+        def retrieve(*_args,diagnostics=None,**_kwargs):
+            if diagnostics:
+                diagnostics({"dense":2,"sparse":1,"rrf":2,"candidates":2,"retrieved":2})
+            return evidence
+
+        with patch("langgraph_rag_backend.search",side_effect=retrieve), patch(
+            "langgraph_rag_backend.rerank_contexts",return_value=evidence
+        ), patch("langgraph_rag_backend._invoke_structured",side_effect=structured), patch(
+            "langgraph_rag_backend.ask",return_value="The selected handbook covers incident response [1]."
+        ):
+            response = self.client.post(self.base+"/messages",headers=self.owner,json={
+                "message":"What is important in this?","document_ids":["selected-doc"]})
+
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(len(response.json()["sources"]),1)
+        self.assertEqual(response.json()["selected_route"],"documents")
+        self.assertEqual(response.json()["retrieval_status"],"retrieved")
+        self.assertEqual(response.json()["retrieved_chunk_count"],1)
+        self.assertEqual(response.json()["retrieval_counts"],{
+            "dense":2,"sparse":1,"rrf":2,"candidates":2,"retrieved":2,
+            "reranked":1,"context_candidates":1,"context_accepted":1})
+        self.assertEqual(response.json()["sources"][0]["metadata"]["source_file"],"handbook.pdf")
+        history = self.client.get(self.base,headers=self.owner).json()["messages"]
+        self.assertEqual(len(history[-1]["sources"]),1)
+        self.assertEqual(history[-1]["retrieval_status"],"retrieved")
+        self.assertEqual(history[-1]["retrieval_counts"]["dense"],2)
+        self.assertEqual(history[-1]["retrieved_chunk_count"],1)
+        snapshot = self.client.get(f"/api/evaluation/answer/{history[-1]['answer_id']}/snapshot",
+                                   params={"conversation_id":self.thread},headers=self.owner)
+        self.assertEqual(snapshot.status_code,200)
+        self.assertEqual(snapshot.json()["contexts"][0]["content"],evidence[0]["content"])
+        self.assertEqual(snapshot.json()["retrieval_counts"]["rrf"],2)
+        self.assertEqual(snapshot.json()["retrieved_chunk_count"],1)
+        self.assertEqual(self.client.get("/api/analytics",headers=self.owner).json()["passages"],1)
+
+    def test_retrieval_failure_is_distinct_from_completed_search_with_no_matches(self):
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,vector_version,embedding_model) "
+                         "VALUES ('failure-doc',?,'guide.pdf','ready',2,?)",(self.thread,DENSE))
+        from langgraph_rag_backend import IntentDecision
+        with patch("langgraph_rag_backend._invoke_structured",
+                   return_value=IntentDecision(route="documents")), patch(
+            "langgraph_rag_backend.search",side_effect=RuntimeError("isolated qdrant unavailable")
+        ):
+            response=self.client.post(self.base+"/messages",headers=self.owner,json={
+                "message":"What does the guide say?","document_ids":["failure-doc"]})
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(response.json()["retrieval_status"],"failed")
+        self.assertEqual(response.json()["retrieved_chunk_count"],0)
+        history=self.client.get(self.base,headers=self.owner).json()["messages"][-1]
+        self.assertEqual(history["retrieval_status"],"failed")
+
+    def test_uploaded_pdfs_retrieve_ground_persist_evaluate_and_reload_context(self):
+        import pymupdf
+        from qdrant_client import QdrantClient
+        import document_index
+        from langgraph_rag_backend import ContextGrade, GroundingCheck, IntentDecision
+
+        qdrant=QdrantClient(":memory:")
+        self.addCleanup(qdrant.close)
+        document_index.ensure_collection.cache_clear()
+        self.addCleanup(document_index.ensure_collection.cache_clear)
+        vector=[1.0]+[0.0]*(document_index.EMBEDDING_DIMENSIONS[document_index.DENSE]-1)
+        vector_result=SimpleNamespace(tolist=lambda:vector)
+        sparse_provider=document_index.HashedBM25Sparse()
+
+        def make_pdf(lines):
+            with pymupdf.open() as pdf:
+                for line in lines:
+                    pdf.new_page().insert_text((60,60),line)
+                return pdf.tobytes()
+
+        pdfs=[("operating-systems.pdf",make_pdf([
+                  "Virtual memory gives each process an independent address space.",
+                  "Demand paging loads a page only when it is accessed."])),
+              ("networking.pdf",make_pdf([
+                  "The network handbook recommends layered packet inspection."]))]
+
+        with patch("document_index.vectors",return_value=qdrant), patch(
+            "document_index.dense_model",return_value=SimpleNamespace(
+                passage_embed=lambda texts,**_kwargs:iter([vector_result for _ in texts]),
+                query_embed=lambda _text,**_kwargs:iter([vector_result]))
+        ), patch("document_index.sparse_model",return_value=sparse_provider), patch(
+            "api.index_document",side_effect=document_index.index_document
+        ), patch.dict(os.environ,{"RETRIEVAL_RERANKER":"none"}):
+            uploaded=[]
+            for filename,body in pdfs:
+                response=self.client.post(self.base+"/documents",headers=self.owner,
+                    files={"file":(filename,body,"application/pdf")})
+                self.assertEqual(response.status_code,202,response.text)
+                uploaded.append(response.json()["id"])
+            documents=self.client.get(self.base+"/documents",headers=self.owner).json()
+            self.assertEqual({doc["id"] for doc in documents if doc["status"]=="ready"},set(uploaded))
+
+            current_question={"value":""}
+            def structured(_config,schema,_instruction,payload):
+                if schema is IntentDecision:
+                    current_question["value"]=payload["question"]
+                    # Deliberately classify the vague selected-document case as general.
+                    if payload["question"].startswith("What is important"):
+                        return IntentDecision(route="general")
+                    if payload["question"].startswith("What is the capital"):
+                        return IntentDecision(route="general")
+                    return IntentDecision(route="documents")
+                if schema is ContextGrade:
+                    return ContextGrade(sufficient="unanswerable" not in current_question["value"].casefold())
+                if schema is GroundingCheck:
+                    return GroundingCheck(grounded=True,supported_citation_ids=list(payload["citation_ids"]))
+                raise AssertionError(schema)
+
+            class GeneralClient:
+                def stream(_self,*_args,**_kwargs):
+                    return iter([SimpleNamespace(text="Paris is the capital of France.")])
+
+            with patch("langgraph_rag_backend._invoke_structured",side_effect=structured), patch(
+                "langgraph_rag_backend.agent_config",return_value={
+                    "max_retrieval_retries":0,"max_generation_retries":0,"timeout_seconds":120}), patch(
+                "langgraph_rag_backend.ask",side_effect=lambda _cfg,_instructions,payload:
+                    "The selected documents contain relevant evidence [1]." if len(payload["sources"])==1
+                    else "The selected documents provide evidence across both files [1] [2]."
+            ), patch("langgraph_rag_backend.client",return_value=GeneralClient()):
+                explicit=self.client.post(self.base+"/messages",headers=self.owner,json={
+                    "message":"Where is demand paging described?","document_ids":[uploaded[0]]}).json()
+                self.assertEqual(explicit["selected_route"],"documents")
+                self.assertGreater(explicit["retrieved_chunk_count"],0)
+                self.assertEqual(explicit["retrieval_status"],"retrieved")
+                for stage in ("dense","sparse","rrf","reranked","context_candidates","context_accepted"):
+                    self.assertIn(stage,explicit["retrieval_counts"])
+                self.assertGreater(explicit["retrieval_counts"]["dense"],0)
+                self.assertGreater(explicit["retrieval_counts"]["rrf"],0)
+                self.assertGreater(explicit["retrieval_counts"]["reranked"],0)
+                self.assertTrue(any("demand paging" in source["content"].casefold() for source in explicit["sources"]))
+
+                vague=self.client.post(self.base+"/messages",headers=self.owner,json={
+                    "message":"What is important in this?","document_ids":[uploaded[0]]}).json()
+                self.assertEqual(vague["selected_route"],"documents")
+                self.assertGreater(vague["retrieved_chunk_count"],0)
+
+                both=self.client.post(self.base+"/messages",headers=self.owner,json={
+                    "message":"Compare the selected documents.","document_ids":uploaded}).json()
+                self.assertEqual(both["selected_route"],"documents")
+                self.assertEqual({source["metadata"]["document_id"] for source in both["sources"]},set(uploaded))
+                self.assertEqual(both["retrieved_chunk_count"],len(both["sources"]))
+
+                general=self.client.post(self.base+"/messages",headers=self.owner,json={
+                    "message":"What is the capital of France?"}).json()
+                self.assertEqual(general["selected_route"],"general")
+                self.assertEqual(general["retrieval_status"],"not_performed")
+                self.assertEqual(general["retrieved_chunk_count"],0)
+                self.assertEqual(general["retrieval_counts"],{})
+
+                insufficient=self.client.post(self.base+"/messages",headers=self.owner,json={
+                    "message":"Give unanswerable moon geology facts from my selected document.",
+                    "document_ids":[uploaded[0]]}).json()
+                self.assertEqual(insufficient["retrieval_status"],"insufficient_evidence")
+                self.assertGreater(insufficient["retrieved_chunk_count"],0)
+                self.assertFalse(insufficient["grounding_valid"])
+
+                reloaded=self.client.get(self.base,headers=self.owner).json()["messages"]
+                saved=next(item for item in reloaded if item.get("answer_id")==explicit["answer_id"])
+                self.assertEqual(saved["retrieved_chunk_count"],explicit["retrieved_chunk_count"])
+                self.assertEqual(saved["sources"],explicit["sources"])
+                self.assertEqual(saved["selected_route"],"documents")
+
+                snapshot=self.client.get(f"/api/evaluation/answer/{explicit['answer_id']}/snapshot",
+                    params={"conversation_id":self.thread},headers=self.owner).json()
+                self.assertEqual(snapshot["contexts"],[{"content":item["content"],"metadata":item["metadata"]}
+                                                         for item in explicit["sources"]])
+                self.assertEqual(snapshot["retrieved_chunk_count"],len(snapshot["contexts"]))
+
+                captured=[]
+                async def score(_metric,inputs,**_kwargs):
+                    if "retrieved_contexts" in inputs:
+                        captured.append(inputs["retrieved_contexts"])
+                    return 0.5,None
+                with patch("evaluation.evaluation_service.score_metric",new=AsyncMock(side_effect=score)), patch(
+                    "evaluation.evaluation_service.build_evaluator_models",
+                    new=AsyncMock(return_value=SimpleNamespace(client=None))
+                ):
+                    evaluated=self.client.post("/api/evaluation/run",headers=self.owner,json={
+                        "answer_id":explicit["answer_id"],"conversation_id":self.thread,
+                        "reference_answer":"Demand paging is triggered on access."})
+                self.assertEqual(evaluated.status_code,202,evaluated.text)
+                expected_contexts=[item["content"] for item in explicit["sources"]]
+                self.assertTrue(captured)
+                self.assertTrue(all(contexts==expected_contexts for contexts in captured))
+
+                user_turns_before=sum(item["role"]=="user" for item in reloaded)
+                regenerated=self.client.post(self.base+"/messages",headers=self.owner,json={
+                    "message":"Give unanswerable moon geology facts from my selected document.",
+                    "document_ids":[uploaded[0]],"regenerate":True}).json()
+                self.assertNotEqual(regenerated["answer_id"],insufficient["answer_id"])
+                self.assertEqual(regenerated["retrieval_status"],"insufficient_evidence")
+                self.assertEqual(regenerated["retrieved_chunk_count"],len(regenerated["sources"]))
+                final_history=self.client.get(self.base,headers=self.owner).json()["messages"]
+                self.assertEqual(sum(item["role"]=="user" for item in final_history),user_turns_before)
+                regenerated_history=next(item for item in final_history
+                                         if item.get("answer_id")==regenerated["answer_id"])
+                self.assertEqual(regenerated_history["retrieved_chunk_count"],regenerated["retrieved_chunk_count"])
 
     def test_relevance_retry_is_bounded(self):
         from langgraph_rag_backend import IntentDecision, QueryRewrite
