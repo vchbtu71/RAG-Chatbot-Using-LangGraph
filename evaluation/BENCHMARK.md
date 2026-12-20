@@ -69,3 +69,17 @@ The 61-case retrieval report remains `reports/latest.json` and powers the dashbo
 - Agentic RAG adds query routing, query rewriting, evidence grading, bounded retries, tools, answer generation and grounding checks. It must be measured with `--agentic`, not inferred from retrieval-only scores.
 
 Use `--dataset PATH`, `--limit N`, `--embedding-model BAAI/bge-base-en-v1.5`, `--reranker-model ...`, `--baseline-repeats N`, `--agentic`, `--ragas`, and `--output PATH` to reproduce or vary a run. Embedding changes use the runner's isolated fresh collection; they do not migrate production vectors. Keep dataset, model, prompt and retrieval settings identical when comparing arms. For a small manual pull-request check, run `--limit 10`; there is deliberately no CI/CD workflow in this project.
+
+## Current-scope completion and future evaluation work
+
+The evaluation framework is considered complete for the current project scope. It retains the versioned 61-case dataset, four configurations (dense, hybrid RRF, hybrid plus reranking, adaptive agentic), five RAGAS metrics, operational and retrieval metrics, persisted answer snapshots, JSON/CSV reporting, dashboard, and passing framework tests. No unmeasured scores or accuracy improvements are claimed.
+
+The following items are future scope rather than current acceptance requirements:
+
+- Build an independently reviewed 100-case evaluation dataset when sufficient representative source material is available.
+- Broaden multi-document, ambiguous, unanswerable, and adversarial question coverage.
+- Complete independent human evaluation using the review template and report agreement.
+- Run and publish a full four-arm comparative benchmark with consistent dataset, generation model, prompts, and retrieval settings.
+- Validate LLM-as-a-judge reliability against independent human annotations and report judge failures and metric availability.
+
+Existing smoke and retrieval reports are retained as the measurements they are; they are not substitutes for the future full comparison or human validation.

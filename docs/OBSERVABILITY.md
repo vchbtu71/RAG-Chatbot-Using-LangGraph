@@ -60,3 +60,8 @@ Initial full suite: 108 tests, OK, 1 skipped. After evaluation privacy-wrapper c
 
 Hosted verification on December 20, 2026: Render deployment `8dc4a7a` succeeded. `/api/health` returned 200. A synthetic calculator chat returned 200, answer `42`, 10 execution events, and correlation ID `781b529b-f33a-4655-b60b-97edca8ed220`. Its asynchronous evaluation returned 202, then completed with Answer Relevancy `0.8781137818314394` and Answer Correctness `0.8877427514674749`; the three document-context metrics were unavailable for a calculator answer. These are one-example diagnostic scores, not benchmark results. Render logs showed HTTP 403 for both run and feedback exports, so no hosted LangSmith trace or feedback was verified. The LangSmith UI under the inspected Personal organization showed no new trace. The configured Render key value was not inspected or exposed. A previous synthetic one-page PDF chat on the earlier deployment returned 200 with citation `[1]`, but its evaluation poll encountered HTTP 502; that document-specific evaluation was not repeated after this deployment.
 
+
+
+## Phase 6 completion record
+
+Phase 6 is implementation-complete for the current project scope. The retained ExecutionTrace, bounded asynchronous export queue, privacy safeguards, generation/evaluation linking, and factual frontend activity events are covered by the local observability suite: 7 passed. Hosted LangSmith trace verification remains pending because previous export attempts returned HTTP 403. Do not treat local correlation IDs as proof of hosted trace ingestion.
