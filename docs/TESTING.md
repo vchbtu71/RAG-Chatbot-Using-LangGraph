@@ -94,7 +94,7 @@ The existing backend suite was extended rather than replaced:
 - Celery task acknowledgement/prefetch reliability configuration and dispatch to the existing indexer, with mocked Redis/task execution.
 - Existing workspace integration cases already cover cross-workspace upload/preview access, owner-scoped retrieval/deletion, citation persistence, invalid PDF uploads, and no-ready-document abstention. Existing Agentic RAG tests cover bounded grounding retries, failure/abstention, provider tool failures, and citation validation.
 
-Frontend behavioral tests cover readiness-screen dismissal, queued PDF status with an enabled composer, copy response, regeneration without a duplicate user message, stop-response draft/history behavior, document selection/deletion, and evaluation filtering/export controls. API calls and browser clipboard are mocked.
+Frontend behavioral tests cover direct workspace entry without a full-screen wake-up gate, queued PDF status with an enabled composer, copy response, regeneration without a duplicate user message, stop-response draft/history behavior, document selection/deletion, and evaluation filtering/export controls. API calls and browser clipboard are mocked.
 
 ## Manual browser release checklist
 

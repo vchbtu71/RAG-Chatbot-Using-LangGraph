@@ -135,7 +135,7 @@ Local backend/frontend test commands, coverage results, integration-test safety 
 
 ## Demo workflow
 
-1. Open the deployed Vercel app and wait for backend readiness if the free Render service is waking.
+1. Open the deployed Vercel app; the workspace now appears directly without a full-screen wake-up page. If the backend is unavailable, use the inline workspace error to retry after the service wakes.
 2. Upload a small text-based PDF and confirm it moves from queued/indexing to ready.
 3. Ask a question answered by the PDF and inspect citations and the source preview.
 4. Upload a second document and ask a cross-document comparison question.
@@ -155,3 +155,9 @@ Local backend/frontend test commands, coverage results, integration-test safety 
 ## Future scope
 
 Measure representative PDF ingestion on the actual Render/Qdrant deployment, separating transfer, queue, parsing/OCR, dense and sparse embedding, and vector upsert time. Consider durable worker infrastructure only if restart/concurrency measurements require it. Add browser-level regression coverage for readiness, upload processing, queued document questions, citations, and multimodal fixtures. Further PDF ingestion optimization remains future scope; current observed latency is accepted for project completion.
+
+## Development freeze
+
+Core portfolio features are frozen; only critical release defects may be fixed. The current source has 144 passing backend tests and 13 passing frontend tests. Local real-provider document retrieval and one single-answer RAGAS diagnostic are verified; the Render deployment still needs manual synchronization with `main` and a successful hosted smoke before release. Do not infer deployment readiness from the Vercel page alone.
+
+Deferred scope includes horizontal scaling, comprehensive infrastructure recovery testing, a dedicated hosted Celery worker, durable evaluation jobs, a broader migration lifecycle, historical evaluation analytics, comprehensive Playwright E2E, full adaptive-RAG quality benchmarking, hosted LangSmith verification, hosted OCR provisioning, and further nonessential performance tuning. These are explicitly frozen as future work, not active implementation tasks.

@@ -100,7 +100,7 @@ This guide describes the repository as implemented and locally verified on Decem
 - Implemented a LangGraph adaptive workflow with intent routing, optional query rewriting, dense+sparse retrieval, RRF, optional cross-encoder reranking, evidence grading, bounded retries, grounding validation and abstention.
 - Added versioned RAGAS evaluation over saved answer contexts with five metrics, a 61-case synthetic dataset, and reproducible local A/B/C retrieval benchmark reports.
 - Added NDJSON execution events, optional privacy-filtered LangSmith telemetry, SQLite/PostgreSQL persistence paths, and frontend document, citation and evaluation interactions.
-- Verified 139 backend tests (one PostgreSQL-dependent test skipped), 11 frontend tests, and a passing Vite production build; documented unverified hosted service checks rather than claiming production readiness.
+- Verified 144 backend tests (one PostgreSQL-dependent test skipped), 13 frontend tests, and a passing Vite production build. Local Qdrant/Groq acceptance and one real RAGAS answer diagnostic passed. The currently served Render API still lacks `/api/ready` and returned unrelated web citations for a selected-document hosted question, so hosted acceptance is blocked and is not claimed as production-ready.
 
 Do not claim live OCR, hosted LangSmith tracing, PostgreSQL restart recovery, full four-arm benchmark superiority, or human-validated answer quality as completed results.
 
