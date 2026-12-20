@@ -4,7 +4,7 @@ This integration uses installed LangSmith 0.16.9 and the public Client.create_ru
 
 ## Configuration
 
-Set LANGSMITH_TRACING=true, LANGSMITH_API_KEY to your LangSmith project key, LANGSMITH_PROJECT=contextiq and optionally LANGSMITH_ENDPOINT=https://api.smith.langchain.com in Render environment settings. Keep secrets out of Git. Save and deploy manually. Set LANGSMITH_TRACING=false to disable external export; normal chat and local telemetry remain available. No Docker or deployment automation is required.
+Set LANGSMITH_TRACING=true, LANGSMITH_API_KEY to a key authorized for the intended LangSmith workspace, LANGSMITH_PROJECT=contextiq and optionally LANGSMITH_ENDPOINT=https://api.smith.langchain.com in Render environment settings. If using an organization-scoped key, set LANGSMITH_WORKSPACE_ID to the intended workspace ID. Keep secrets out of Git. Save and deploy manually. Set LANGSMITH_TRACING=false to disable external export; normal chat and local telemetry remain available. No Docker or deployment automation is required.
 
 The app deliberately disables automatic content-bearing tracing around graph and evaluation executions. The custom callback sends empty inputs and allowlisted operational outputs only. Prompts, answers, document passages, filenames, raw tool responses, user IDs, tokens, credentials and exception messages are excluded. Original conversation IDs are hashed. Disabling LANGSMITH_HIDE_INPUTS/HIDE_OUTPUTS does not enable content export in this implementation. Other scripts using LangSmith independently must configure their own privacy controls.
 
@@ -34,7 +34,9 @@ Manual hosted check:
 5. Cause a web-tool failure in a development environment; inspect sanitized failure and bounded retries.
 6. Set LANGSMITH_TRACING=false and verify chat/upload/evaluation still work with no new traces. Repeat with an invalid key: chat should still finish while trace_export_failed is logged.
 
-No LangSmith key was configured locally during implementation. Live LangSmith ingestion and feedback remain unverified until the manual checks above are completed.
+If `trace_export_failed` reports HTTP 403, LangSmith rejected the configured credential or workspace permissions. Verify the key was created in the LangSmith organization/workspace you are inspecting, and that the endpoint region and optional workspace ID match. Replace the Render secret with a newly generated key for that workspace if necessary, redeploy, and then rerun steps 2–4. Do not paste the key into logs, chat, Git, or screenshots. HTTP 403 is not proof that the SDK successfully stored any trace; a returned `generation_trace_id` is only the local correlation ID until the run is visible in LangSmith. Export failure logs include only exception class and HTTP status, never the error body.
+
+No LangSmith key is configured locally. Live LangSmith ingestion and feedback remain unverified until the 403 response is resolved and the runs are visible in LangSmith.
 
 ## Example shape (illustrative, not a hosted trace)
 
@@ -54,5 +56,7 @@ Retries create additional spans rather than overwriting earlier attempts.
 
 ## Recorded local verification
 
-Full suite: 108 tests, OK, 1 skipped. After evaluation privacy-wrapper changes, the 27 evaluation tests passed. The five observability tests passed again after final correlation logging changes. Frontend production build passed; Python compile and git diff --check passed. Live LangSmith trace ingestion was not tested because no LangSmith API key was configured. No deployment was performed in this phase. The earlier full RAG benchmark and human-review limitations remain pending.
+Initial full suite: 108 tests, OK, 1 skipped. After evaluation privacy-wrapper changes, the 27 evaluation tests passed. Six observability tests passed after safe HTTP diagnostics were added; Python compilation and `git diff --check` passed. Frontend production build passed in the initial implementation. The earlier full RAG benchmark and human-review limitations remain pending.
+
+Hosted verification on December 20, 2026: Render deployment `8dc4a7a` succeeded. `/api/health` returned 200. A synthetic calculator chat returned 200, answer `42`, 10 execution events, and correlation ID `781b529b-f33a-4655-b60b-97edca8ed220`. Its asynchronous evaluation returned 202, then completed with Answer Relevancy `0.8781137818314394` and Answer Correctness `0.8877427514674749`; the three document-context metrics were unavailable for a calculator answer. These are one-example diagnostic scores, not benchmark results. Render logs showed HTTP 403 for both run and feedback exports, so no hosted LangSmith trace or feedback was verified. The LangSmith UI under the inspected Personal organization showed no new trace. The configured Render key value was not inspected or exposed. A previous synthetic one-page PDF chat on the earlier deployment returned 200 with citation `[1]`, but its evaluation poll encountered HTTP 502; that document-specific evaluation was not repeated after this deployment.
 
