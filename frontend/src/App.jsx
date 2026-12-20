@@ -594,13 +594,12 @@ function WorkspaceApp() {
           {uploadItems.map((item, index) => {
             const doc = docs.find(entry => entry.filename === item.name);
             const stage = item.status === "failed" || doc?.status === "failed" ? "Failed" : item.status === "ready" || doc?.status === "ready" ? "Ready" : item.status === "uploading" ? "Uploading" : item.status === "indexing" || doc?.status === "indexing" ? "Indexing" : item.status === "queued" || doc?.status === "queued" ? "Queued" : "Accepted; checking status";
-            const elapsed = Math.floor(((item.completedAt || uploadClock)-item.started)/1000);
             return <article className="processing-card" role="status" key={item.name+index}>
-              <div className="processing-head"><FileText size={20}/><div><strong>{item.name}</strong><span>{(item.size/1024/1024).toFixed(2)} MB · {stage} · {elapsed}s</span></div>
+              <div className="processing-head"><FileText size={20}/><div><strong>{item.name}</strong><span>{(item.size/1024/1024).toFixed(2)} MB · {stage}</span></div>
                 {stage === "Failed" && doc?.id && <button type="button" onClick={() => retryDoc(doc.id)}>Retry</button>}
                 {uploading && <button type="button" aria-label={"Dismiss "+item.name} onClick={() => setUploadItems(items => items.filter((_,i)=>i!==index))}><X size={17}/></button>}
               </div>
-              <p>{item.error || (stage === "Ready" ? "Document is ready for questions." : stage === "Failed" ? (doc?.error || "Upload or indexing failed.") : "Document indexing is running in the background.")}</p>
+              {stage === "Failed" && <p>{item.error || doc?.error || "Upload or indexing failed."}</p>}
             </article>;
           })}
           {pending && !uploadItems.length && <div className="document-pill" role="status">Documents are indexing. You can ask questions while processing continues.</div>}
