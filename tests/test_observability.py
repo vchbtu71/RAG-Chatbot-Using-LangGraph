@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
-from observability import ExecutionTrace, export, safe_metadata, _QUEUE
+from observability import ExecutionTrace, export, export_error_details, safe_metadata, _QUEUE
 
 class ObservabilityTests(unittest.TestCase):
     def test_successful_trace_is_content_free_and_correlated(self):
@@ -46,5 +46,15 @@ class ObservabilityTests(unittest.TestCase):
 
     def test_metadata_uses_allowlist(self):
         self.assertEqual(safe_metadata({'authorization':'bearer secret','content':'private','input_tokens':10}),{'input_tokens':10})
+
+    def test_export_error_diagnostics_hide_error_contents(self):
+        private = RuntimeError('Bearer secret and private document')
+        http_error = RuntimeError('private response body')
+        http_error.response = SimpleNamespace(status_code=403, text='private response body')
+        private.__cause__ = http_error
+        details = export_error_details(private)
+        self.assertEqual(details, {'error_type':'RuntimeError','cause_type':'RuntimeError','http_status':403})
+        self.assertNotIn('secret', json.dumps(details))
+        self.assertNotIn('private', json.dumps(details))
 
 if __name__=='__main__': unittest.main()

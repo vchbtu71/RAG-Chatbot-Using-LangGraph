@@ -32,6 +32,23 @@ def opaque(value):
 def operational(event, **values):
     LOG.info(json.dumps({"event": event, **safe_metadata(values)}, allow_nan=False))
 
+def export_error_details(exc):
+    """Return only non-sensitive failure diagnostics from an SDK exception chain."""
+    cause = exc
+    status = None
+    for _ in range(4):
+        response = getattr(cause, "response", None)
+        code = getattr(response, "status_code", None)
+        if isinstance(code, int) and 100 <= code <= 599:
+            status = code
+            break
+        cause = getattr(cause, "__cause__", None) or getattr(cause, "__context__", None)
+        if cause is None:
+            break
+    return {"error_type": type(exc).__name__,
+            "cause_type": type(cause).__name__ if cause else None,
+            "http_status": status}
+
 def _worker():
     from langsmith import Client
     client = None
@@ -46,8 +63,8 @@ def _worker():
             _COUNTERS["exported"] += 1
         except Exception as exc:
             _COUNTERS["export_errors"] += 1
-            # Class name only: exception messages can contain credentials or bodies.
-            LOG.warning(json.dumps({"event":"trace_export_failed", "error_type":type(exc).__name__}))
+            # Exception text may contain request headers or private data.
+            LOG.warning(json.dumps({"event": "trace_export_failed", **export_error_details(exc)}))
         finally:
             _QUEUE.task_done()
 
