@@ -222,11 +222,6 @@ function WorkspaceApp() {
     }));
   }, [docs]);
 
-  useEffect(() => {
-    if (!uploadItems.some(item => item.status === "ready" || item.status === "failed")) return;
-    const timer = setTimeout(() => setUploadItems(items => items.filter(item => !["ready", "failed"].includes(item.status))), 5000);
-    return () => clearTimeout(timer);
-  }, [uploadItems]);
   const readyDocs = docs.some(d => d.status === "ready");
   useEffect(() => {
     if (!pending || !threadId) return;
@@ -277,6 +272,7 @@ function WorkspaceApp() {
 
   async function openThread(id) {
     const version = ++navigation.current;
+    setUploadItems([]);
     setLoading(true); setEvaluationAnswer(null); setError(""); setSidebarOpen(false);
     try {
       const data = await api("/threads/"+id);
@@ -289,6 +285,7 @@ function WorkspaceApp() {
 
   function newThread() {
     ++navigation.current;
+    setUploadItems([]);
     setThreadId(null); sessionStorage.removeItem("nova-thread-id");
     setMessages([]); setDocs([]); setEvaluationAnswer(null);
     setDraft(""); setError(""); setSidebarOpen(false);
