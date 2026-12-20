@@ -32,3 +32,33 @@ uv run python -m pytest -q -p no:cacheprovider tests/test_workspace_api.py tests
 The run completed with all tests passing (82 collected by these files); the local PostgreSQL integration case remains opt-in and requires a disposable `TEST_DATABASE_URL`. This verifies SQLite restart initialization and mocked/local behavior, not a managed PostgreSQL restart. No Redis server or Celery worker was provisioned, so broker failure/redelivery/restart semantics remain unverified against a live broker. Evaluation still runs in FastAPI background tasks. NDJSON stream behavior remains covered by existing API tests; client disconnect cancellation is not guaranteed by the current thread-backed producer.
 
 Deferred: dedicated Render worker deployment, durable evaluation jobs, horizontal worker scaling, and SSE migration if required.
+
+## Phase 9 manual release checklist and current verification
+
+### Automated verification run (2026-12-21)
+
+- Backend: `uv run python -m pytest -q -p no:cacheprovider -rs` — **122 passed, 1 skipped, 0 failed, 3 warnings**, 26.19 seconds, exit code 0. The skipped test requires a disposable PostgreSQL service. LangSmith export attempts in this restricted local environment logged connection failures; tracing is opt-in and these did not fail the tests.
+- Frontend: `npm.cmd test` — **3 passed, 0 failed**.
+- Production bundle: `npm.cmd run build` — **passed**, Vite 8.4.0, 1.41 seconds.
+
+### Configuration and secret review
+
+`render.yaml` remains a native Python API web service with secrets supplied using Render environment variables. `frontend/vercel.json` builds `dist`; `VITE_API_URL` belongs in Vercel project settings. `.env` and `frontend/.env` are not tracked. Do not commit local environment files, tokens, provider keys, test logs, or personal documents. Render does not define a Celery worker; Redis/Celery worker deployment is deferred per current Phase 8 scope.
+
+### Manual staging release checklist
+
+Use a staging deployment and disposable accounts/documents. Do not run destructive integration checks on production data.
+
+1. Confirm Render `/api/health` returns 200 and `/api/ready` returns ready; verify Vercel loads without a persistent wake-up screen on a warm backend.
+2. Create two isolated browser sessions. Confirm session expiry/recovery and that one user cannot access the other user's conversation or source preview.
+3. Upload a small text PDF, wait for `ready`, ask a document question, and inspect inline citations and the cited PDF page.
+4. Upload a second PDF and ask a comparison question. Verify citations identify the supporting document and page for each claim.
+5. Ask a general question; confirm it completes independently. During an upload/index operation, verify composer/send remain visible and queued document questions execute after indexing.
+6. Exercise a scanned PDF/image only where Tesseract and language data are actually installed. Record unsupported/failed extraction clearly.
+7. Verify NDJSON answer completion, provider error behavior, evaluation start/status/results, and that local traces do not contain prompts, documents, answers, credentials, or tokens.
+8. For PostgreSQL restart persistence, Redis outage/invalidation, Celery redelivery/worker restart, and client-disconnect cancellation, use isolated staging services; these remain unverified locally.
+9. Confirm CORS contains only the deployed HTTPS frontend origin, secrets are configured only in hosting settings, and take a managed database backup before release.
+
+### Release boundary
+
+Automated backend/frontend checks pass, but hosted browser verification, isolated PostgreSQL integration, Redis/Celery worker recovery, hosted LangSmith ingestion, scanned-document quality, and production backup/restore remain manual checks. This is not a claim of full production readiness. Further PDF latency work and deferred infrastructure features remain out of scope.
