@@ -9,8 +9,10 @@ function RunStatus({ status }) {
 
 export default function EvaluationRunHistory({ runs, selectedId, onSelect }) {
   return (
-    <section className="evaluation-section">
-      <div className="evaluation-section-heading"><h3>Run history</h3><span>{runs.length} runs</span></div>
+    <section className="evaluation-section evaluation-collapsible-section">
+      <details className="evaluation-collapsible">
+      <summary><span>Evaluation history</span><span>{runs.length} {runs.length === 1 ? "run" : "runs"}</span></summary>
+      <p className="evaluation-muted evaluation-selected-run">Selected run: {selectedId ? selectedId.slice(0, 8) : "none"}</p>
       {runs.length === 0 ? <p className="evaluation-muted">No runs yet.</p> : (
         <div className="evaluation-run-list">
           {runs.map((run) => (
@@ -32,6 +34,7 @@ export default function EvaluationRunHistory({ runs, selectedId, onSelect }) {
           ))}
         </div>
       )}
+      </details>
     </section>
   );
 }

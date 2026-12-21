@@ -32,7 +32,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from langchain_core.callbacks import UsageMetadataCallbackHandler
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from pydantic import BaseModel, Field
 from psycopg.errors import UniqueViolation
 
@@ -582,7 +582,7 @@ def answer_analytics(thread_id: str, answer_id: str):
     snapshot = evaluations.get_answer_snapshot(answer_id, thread_id)
     if snapshot is None:
         raise HTTPException(404,"Answer not found for this conversation.")
-    records = rows("SELECT latency,inputs,outputs,cost FROM usage WHERE answer=? AND thread=?",
+    records = rows("SELECT model,latency,inputs,outputs,cost FROM usage WHERE answer=? AND thread=?",
                    (answer_id,thread_id))
     record = records[0] if records else {}
     inputs, outputs = record.get("inputs"), record.get("outputs")
@@ -593,6 +593,12 @@ def answer_analytics(thread_id: str, answer_id: str):
     else:
         token_status = "unavailable"
     total = (inputs or 0)+(outputs or 0) if token_status != "unavailable" else None
+    cost = record.get("cost")
+    if cost is None and token_status == "complete" and record.get("model"):
+        cost = calculate_answer_usage(
+            {record["model"]: {"input_tokens": inputs, "output_tokens": outputs}},
+            record["model"], model_prices(),
+        )["cost_usd"]
     grounding = snapshot.grounding_status
     if grounding is None and snapshot.selected_route == "general":
         grounding = "not_applicable"
@@ -605,7 +611,7 @@ def answer_analytics(thread_id: str, answer_id: str):
             "response_time_seconds":record.get("latency")/1000 if record.get("latency") is not None else None,
             "input_tokens":inputs,"output_tokens":outputs,"total_tokens":total,
             "token_usage_status":token_status,
-            "estimated_cost_usd":record.get("cost"),
+            "estimated_cost_usd":cost,
             "grounding_status":grounding or "not_available"}
 
 
@@ -671,7 +677,6 @@ def run_turn(uid, thread, body, listener, request_id=None):
             with tracing_context(enabled=False):
                 incoming = HumanMessage(content=body.message.strip())
                 if body.regenerate:
-                    from langchain_core.messages import RemoveMessage
                     state = chatbot().get_state(config)
                     history = list(state.values.get("messages", []))
                     previous_user = next((item for item in reversed(history) if isinstance(item, HumanMessage)), None)
@@ -686,6 +691,12 @@ def run_turn(uid, thread, body, listener, request_id=None):
         except BaseException:
             observer.finish()
             raise
+        if result.get("error_status") == "generation_failed":
+            failed_answer = result.get("messages", [])[-1] if result.get("messages") else None
+            if isinstance(failed_answer, AIMessage) and failed_answer.id:
+                chatbot().update_state(config, {"messages": [RemoveMessage(id=failed_answer.id)]})
+            observer.finish(result, model=body.model, status="generation_failed")
+            raise HTTPException(502, "The model provider could not generate an answer. Please try again.")
         answer = result["messages"][-1]
         contexts = [RetrievedContext(**e) for e in result.get("evidence",[])]
         grounding_valid = result.get("grounding_valid")

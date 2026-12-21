@@ -126,16 +126,22 @@ class RagasEvaluationTests(unittest.TestCase):
             self.assertEqual(inputs["reference"], reference)
         self.assertEqual(len(calls), 5)
 
-    def test_reference_dependent_metrics_are_unavailable_without_reference(self) -> None:
+    def test_reference_free_context_precision_runs_without_reference(self) -> None:
         self.save_snapshot()
+        calls: list[tuple[str, dict]] = []
         result = asyncio.run(evaluate_answer(
             self.answer_id,
             self.conversation_id,
-            metric_runner=self.fake_runner([]),
+            metric_runner=self.fake_runner(calls),
         ))
 
         self.assertIsNone(result.overall_score)
-        for name in ("Context Precision", "Context Recall", "Answer Correctness"):
+        precision = next(item for item in result.metrics if item.metric_name == "Context Precision")
+        self.assertEqual(precision.status, "completed")
+        self.assertEqual(precision.score, 0.8)
+        precision_inputs = next(inputs for key, inputs in calls if key == "context_precision")
+        self.assertNotIn("reference", precision_inputs)
+        for name in ("Context Recall", "Answer Correctness"):
             metric = next(item for item in result.metrics if item.metric_name == name)
             self.assertIsNone(metric.score)
             self.assertEqual(metric.status, "unavailable")
@@ -186,6 +192,59 @@ class RagasEvaluationTests(unittest.TestCase):
         self.assertEqual(reason, "mocked RAGAS explanation")
         self.assertEqual(metric.inputs["retrieved_contexts"], ["context"])
 
+    def test_transient_provider_failure_retries_once_with_bounded_backoff(self) -> None:
+        import httpx
+
+        metric = SimpleNamespace(ascore=AsyncMock(side_effect=[
+            httpx.ConnectError("private provider detail"),
+            SimpleNamespace(value=0.82, reason=None),
+        ]))
+        models = SimpleNamespace(llm=object(), embeddings=object())
+        with (
+            patch("evaluation.evaluation_metrics.create_ragas_metric", return_value=metric),
+            patch("evaluation.ragas_evaluator.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            score, _ = asyncio.run(score_metric("faithfulness", {"user_input": "q"}, models=models))
+
+        self.assertEqual(score, 0.82)
+        self.assertEqual(metric.ascore.await_count, 2)
+        sleep.assert_awaited_once_with(0.4)
+
+    def test_retry_after_header_is_respected_with_a_cap(self) -> None:
+        rate_limit_type = type("RateLimitError", (Exception,), {})
+        limited = rate_limit_type("limited")
+        limited.response = SimpleNamespace(headers={"retry-after": "3"}, status_code=429)
+        metric = SimpleNamespace(ascore=AsyncMock(side_effect=[limited, SimpleNamespace(value=0.7, reason=None)]))
+        with (
+            patch("evaluation.evaluation_metrics.create_ragas_metric", return_value=metric),
+            patch("evaluation.ragas_evaluator.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            value, _ = asyncio.run(score_metric("faithfulness", {"user_input": "q"}, models=SimpleNamespace(llm=object(), embeddings=object())))
+        self.assertEqual(value, 0.7)
+        sleep.assert_awaited_once_with(3.0)
+
+    def test_provider_errors_are_sanitized_and_actionable(self) -> None:
+        from evaluation.ragas_evaluator import describe_evaluation_error
+        from instructor.core.exceptions import FailedAttempt, InstructorRetryException
+        import httpx
+
+        connection_error = httpx.ConnectError("secret request content")
+        # The provider message itself must never be copied into user-visible text.
+        message = describe_evaluation_error(connection_error)
+        self.assertEqual(message, "Evaluation provider is unreachable or timed out. Retry when connectivity is restored.")
+        self.assertNotIn("secret request content", message)
+        grouped = ExceptionGroup("provider call", [connection_error])
+        self.assertEqual(describe_evaluation_error(grouped), message)
+        schema_error = InstructorRetryException(
+            "private failure text",
+            n_attempts=2,
+            total_usage=None,
+            failed_attempts=[FailedAttempt(2, ValueError("private schema detail"))],
+        )
+        self.assertIn("invalid structured response", describe_evaluation_error(schema_error))
+        rate_limit_type = type("RateLimitError", (Exception,), {})
+        self.assertEqual(describe_evaluation_error(rate_limit_type()), "Evaluation temporarily rate limited. Retry later.")
+
     def test_pinned_ragas_metric_classes_accept_groq_compatible_evaluator(self) -> None:
         from instructor import Mode
         from ragas.embeddings.base import BaseRagasEmbedding
@@ -220,8 +279,24 @@ class RagasEvaluationTests(unittest.TestCase):
         names = asyncio.run(build_and_check())
         self.assertEqual(
             names,
-            ["Faithfulness", "AnswerRelevancy", "ContextPrecision", "ContextRecall", "AnswerCorrectness"],
+            ["Faithfulness", "AnswerRelevancy", "ContextPrecisionWithoutReference", "ContextRecall", "AnswerCorrectness"],
         )
+
+    def test_context_precision_uses_reference_variant_only_when_reference_is_supplied(self) -> None:
+        from evaluation.evaluation_metrics import create_ragas_metric
+        from instructor import Mode
+        from openai import AsyncOpenAI
+        from ragas.llms import llm_factory
+
+        client = AsyncOpenAI(api_key="test-only", base_url="https://api.groq.com/openai/v1")
+        try:
+            llm = llm_factory("openai/gpt-oss-120b", provider="groq", client=client, mode=Mode.JSON_SCHEMA)
+            reference_free = create_ragas_metric("context_precision", llm=llm, embeddings=object())
+            with_reference = create_ragas_metric("context_precision", llm=llm, embeddings=object(), reference_available=True)
+            self.assertEqual(type(reference_free).__name__, "ContextPrecisionWithoutReference")
+            self.assertEqual(type(with_reference).__name__, "ContextPrecisionWithReference")
+        finally:
+            asyncio.run(client.close())
 
     def test_evaluator_requests_strict_json_schema_for_groq(self) -> None:
         from instructor import Mode
@@ -231,7 +306,7 @@ class RagasEvaluationTests(unittest.TestCase):
         llm = object()
         with (
             patch("evaluation.ragas_evaluator.MatchingFastEmbedEmbeddings", return_value=object()),
-            patch("openai.AsyncOpenAI", return_value=fake_client),
+            patch("openai.AsyncOpenAI", return_value=fake_client) as openai_client,
             patch("ragas.llms.llm_factory", return_value=llm) as factory,
         ):
             models = asyncio.run(build_evaluator_models(EvaluatorConfig(groq_api_key="test-only")))
@@ -241,6 +316,8 @@ class RagasEvaluationTests(unittest.TestCase):
         self.assertIs(factory.call_args.kwargs["mode"], Mode.JSON_SCHEMA)
         self.assertEqual(factory.call_args.kwargs["max_tokens"], 4096)
         self.assertEqual(factory.call_args.args[0], "openai/gpt-oss-120b")
+        self.assertEqual(openai_client.call_args.kwargs["timeout"], 30.0)
+        self.assertEqual(openai_client.call_args.kwargs["max_retries"], 0)
 
     def test_metric_failure_is_persisted_and_multiple_runs_do_not_overwrite(self) -> None:
         self.save_snapshot()

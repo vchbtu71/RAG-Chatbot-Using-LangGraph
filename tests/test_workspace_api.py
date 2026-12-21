@@ -5,10 +5,11 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pymupdf
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 
 import api
 from langgraph_rag_backend import chatbot
@@ -199,6 +200,35 @@ class WorkspaceApiTests(unittest.TestCase):
             "grounding_status":"not_available"})
         self.assertEqual(self.client.get(self.base+"/answers/analytics-grounded/analytics",
                                          headers=self.visitor).status_code,404)
+
+    def test_response_analytics_prices_saved_provider_usage_when_cost_was_not_recorded(self):
+        answer_id = "analytics-current-rate"
+        model = "openai/gpt-oss-120b"
+        api.evaluations.save_answer_snapshot(answer_id=answer_id,conversation_id=self.thread,
+            question="Question",answer="Answer",contexts=[],selected_route="general")
+        with db() as conn:
+            conn.execute("INSERT INTO usage(answer,thread,model,latency,inputs,outputs,cost,retrieved) "
+                         "VALUES (?,?,?,?,?,?,NULL,0)",
+                         (answer_id,self.thread,model,5229.0,2649,710))
+        with patch("api.model_prices", return_value={model:(0.33,0.71)}):
+            response=self.client.get(self.base+f"/answers/{answer_id}/analytics",headers=self.owner)
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(response.json()["estimated_cost_usd"],0.00137827)
+
+    def test_provider_generation_failure_is_not_returned_as_a_successful_fallback_answer(self):
+        failed_answer = AIMessage(content="I couldn't complete that request. Please try again.",id="failed-fallback")
+        graph = MagicMock()
+        graph.invoke.return_value = {"messages":[failed_answer],"error_status":"generation_failed",
+                                     "termination_status":"abstained","evidence":[]}
+        with patch("api.chatbot", return_value=graph):
+            response=self.client.post(self.base+"/messages",headers=self.owner,
+                                      json={"message":"Explain this topic"})
+        self.assertEqual(response.status_code,502,response.text)
+        self.assertNotIn("answer",response.json())
+        graph.update_state.assert_called_once()
+        remove=graph.update_state.call_args.args[1]["messages"][0]
+        self.assertEqual(remove.id,"failed-fallback")
+        self.assertEqual(type(remove).__name__,"RemoveMessage")
 
     def test_pdf_upload_rejects_non_pdf_bytes_and_sanitizes_filename(self):
         response = self.client.post(self.base+"/documents",headers=self.owner,

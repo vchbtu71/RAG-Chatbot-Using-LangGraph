@@ -36,13 +36,13 @@ METRIC_DEFINITIONS = (
         name="Answer Relevancy",
         explanation="Checks whether the answer addresses the user's question.",
     ),
-    # The following three metrics need a trusted reference answer. Never fill
-    # this from the chatbot answer: that would make the comparison circular.
+    # RAGAS 0.4.4 has a reference-free precision variant that compares each
+    # retrieved passage with the question and generated answer. Context recall
+    # and correctness still require a trusted reference.
     MetricDefinition(
         key="context_precision",
         name="Context Precision",
-        explanation="Checks whether retrieved contexts relevant to the reference rank above irrelevant contexts.",
-        requires_reference=True,
+        explanation="Reference-free context precision compares retrieved passages with the question and answer; it is not reference-based precision.",
         requires_contexts=True,
     ),
     MetricDefinition(
@@ -66,6 +66,7 @@ def create_ragas_metric(
     *,
     llm: Any,
     embeddings: Any,
+    reference_available: bool = False,
 ) -> Any:
     """Create the RAGAS 0.4.4 metric object used to calculate one score.
 
@@ -77,7 +78,8 @@ def create_ragas_metric(
     from ragas.metrics.collections import (
         AnswerCorrectness,
         AnswerRelevancy,
-        ContextPrecision,
+        ContextPrecisionWithReference,
+        ContextPrecisionWithoutReference,
         ContextRecall,
         Faithfulness,
     )
@@ -87,11 +89,13 @@ def create_ragas_metric(
     metric_types = {
         "faithfulness": Faithfulness,
         "answer_relevancy": AnswerRelevancy,
-        "context_precision": ContextPrecision,
         "context_recall": ContextRecall,
         "answer_correctness": AnswerCorrectness,
     }
     try:
+        if key == "context_precision":
+            metric_type = ContextPrecisionWithReference if reference_available else ContextPrecisionWithoutReference
+            return metric_type(llm=llm)
         metric_type = metric_types[key]
     except KeyError as exc:
         raise ValueError(f"Unsupported RAGAS metric: {key}") from exc

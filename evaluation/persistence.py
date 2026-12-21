@@ -254,6 +254,40 @@ def create_evaluation_run(answer_id: str, conversation_id: str) -> EvaluationRun
     return run
 
 
+def create_or_get_active_evaluation_run(
+    answer_id: str,
+    conversation_id: str,
+) -> tuple[EvaluationRun, bool]:
+    """Atomically reuse a pending/running answer evaluation instead of queuing a duplicate."""
+    initialize_evaluation_store()
+    with _connection(write=True) as connection:
+        row = connection.execute(
+            """SELECT * FROM evaluation_runs
+               WHERE answer_id = ? AND conversation_id = ? AND status IN ('pending', 'running')
+               ORDER BY created_at, rowid LIMIT 1""",
+            (answer_id, conversation_id),
+        ).fetchone()
+        if row is not None:
+            return _run_from_row(row), False
+
+        now = datetime.now(timezone.utc)
+        run = EvaluationRun(
+            evaluation_id=str(uuid4()),
+            answer_id=answer_id,
+            conversation_id=conversation_id,
+            status="pending",
+            created_at=now,
+            updated_at=now,
+        )
+        connection.execute(
+            """INSERT INTO evaluation_runs
+               (evaluation_id, answer_id, conversation_id, status, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (run.evaluation_id, answer_id, conversation_id, run.status, now.isoformat(), now.isoformat()),
+        )
+        return run, True
+
+
 def update_evaluation_run(
     evaluation_id: str,
     status: EvaluationStatus,

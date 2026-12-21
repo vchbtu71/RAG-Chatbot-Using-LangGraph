@@ -18,10 +18,9 @@ export default function RetrievedContextList({ contexts = [], retrievalStatus, r
     ["Evidence", retrievalCounts.context_accepted],
   ].filter(([, count]) => Number.isFinite(count));
   return (
-    <section className="evaluation-section">
-      <div className="evaluation-section-heading">
-        <h3>Retrieved contexts</h3><span>{chunkCount} {chunkCount === 1 ? "chunk" : "chunks"}</span>
-      </div>
+    <section className="evaluation-section evaluation-collapsible-section">
+      <details className="evaluation-collapsible">
+      <summary><span>Retrieved contexts</span><span>{chunkCount} {chunkCount === 1 ? "chunk" : "chunks"}</span></summary>
       {stageSummary.length > 0 && <p className="evaluation-muted" aria-label="Retrieval stage counts">
         {stageSummary.map(([name, count]) => `${name} ${count}`).join(" · ")}
       </p>}
@@ -44,6 +43,7 @@ export default function RetrievedContextList({ contexts = [], retrievalStatus, r
           </details>
         );
       })}
+      </details>
     </section>
   );
 }

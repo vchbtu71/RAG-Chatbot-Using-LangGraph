@@ -40,7 +40,25 @@ Never point this variable at a production database. Redis outage/fallback behavi
 
 RAGAS benchmarking is separate from deterministic software tests. Use the evaluation and benchmark instructions in [PERFORMANCE_OPTIMIZATION.md](PERFORMANCE_OPTIMIZATION.md) and the evaluation documentation; provider-backed evaluation may require credentials and incur usage costs. Do not interpret a small diagnostic evaluation as a quality benchmark.
 
-## Latest final-acceptance verification (December 21, 2026)
+The evaluator uses RAGAS 0.4.4 `ContextPrecisionWithoutReference` when no trusted reference is supplied; that score compares retrieved passages with the query and generated answer and is distinct from reference-based Context Precision. Context Recall and Answer Correctness remain unavailable without a supplied reference. Provider failures are classified from sanitized nested Instructor causes. Transient calls have a 30-second default timeout, at most two explicit retries with capped exponential/`Retry-After` backoff, and at most two concurrent metric calls per API process.
+
+Reliability-fix regression verification (historical): the backend had 156 passed and 1 skipped; the frontend had 20 component tests and 3 Node tests passed. The final-stabilization verification below supersedes those results.
+
+## Final stabilization verification (December 21, 2026)
+
+- Backend: `uv run python -m pytest -q -rs` ? **156 passed, 1 skipped, 0 failed**, 4 warnings, 25.95 seconds; exit code 0. The skipped test is `tests/test_phase1_postgres.py:32`, which requires a disposable PostgreSQL service.
+- Frontend: `npm.cmd test` ? **23 passed, 0 failed** (20 Vitest/React Testing Library component tests and 3 Node tests); exit code 0.
+- Production build: `npm.cmd run build` ? **passed**, Vite 8.4.0, 1.30 seconds; exit code 0.
+- `git diff --check` passed. Local `.env` is ignored and untracked; only example environment files are tracked.
+- Local `/api/health` and `/api/ready` both returned HTTP 200; readiness reported database and Qdrant ready.
+- A live document answer used `Agentic_RAG_Complete_Comparison.pdf`, returned 5 retrieved contexts, cited that PDF on page 1, and showed verified grounding. Answer-specific response analytics were unchanged after two evaluations: 8.03 seconds, 5,664 input tokens, 549 output tokens, 6,213 total tokens, estimated cost $0.00225891, grounding Verified.
+- Real RAGAS without a reference: Faithfulness 0.80 and Answer Relevancy 0.80 completed; Context Precision was rate-limited; Context Recall and Answer Correctness were unavailable as designed. Result: 2/5 metrics scored.
+- Real RAGAS with an independently PDF-derived trusted reference: Faithfulness 1.00, Answer Relevancy 0.80 and Context Recall 1.00 completed; Context Precision and Answer Correctness were rate-limited. Result: 3/5 metrics scored. Both runs appear independently in evaluation history. These are single-answer diagnostics, not benchmark data.
+- The UI exposed ?Evaluation temporarily rate limited. Retry later.? Provider response headers and live backend log details containing the HTTP status and `Retry-After` value were unavailable, so request-based versus token-based quota is unverified. No further provider retries were made.
+- Local `.env` does not configure `REDIS_URL` or `DATABASE_URL`. Live Redis cache hit/invalidation/outage, Celery worker/duplicate-task/restart and PostgreSQL restart persistence checks were therefore not run. The default suite's mocks do not establish live-service properties. Render defines an API web service but no Celery worker.
+- The running backend's loaded source revision could not be independently attested. Hosted deployment status and hosted smoke tests remain unverified in this session.
+
+## Earlier final-acceptance verification (December 21, 2026)
 
 The latest full local regression run, after correcting selected-document routing when the intent model chose a speculative web path, was:
 

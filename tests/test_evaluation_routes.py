@@ -255,8 +255,8 @@ class EvaluationRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["detail"], "Answer not found for the specified conversation.")
 
-    def test_multiple_runs_for_one_answer_are_preserved(self) -> None:
-        with patch("evaluation.routes._execute_evaluation", new=AsyncMock()):
+    def test_duplicate_active_evaluation_request_reuses_existing_run(self) -> None:
+        with patch("evaluation.routes._execute_evaluation", new=AsyncMock()) as execute:
             first = self.client.post(
                 "/api/evaluation/run",
                 json={"answer_id": self.answer_id, "conversation_id": self.conversation_id},
@@ -266,9 +266,36 @@ class EvaluationRouteTests(unittest.TestCase):
                 json={"answer_id": self.answer_id, "conversation_id": self.conversation_id},
             ).json()
 
-        self.assertNotEqual(first["evaluation_id"], second["evaluation_id"])
+        self.assertEqual(first["evaluation_id"], second["evaluation_id"])
+        self.assertEqual(execute.await_count, 1)
         history = self.client.get(f"/api/evaluation/history/{self.answer_id}").json()
-        self.assertEqual(len(history), 2)
+        self.assertEqual(len(history), 1)
+
+    def test_completed_evaluation_allows_a_new_reference_run(self) -> None:
+        with patch("evaluation.routes._execute_evaluation", new=AsyncMock()):
+            first = self.client.post("/api/evaluation/run", json={
+                "answer_id": self.answer_id,
+                "conversation_id": self.conversation_id,
+            }).json()
+            # Finish the original row so a trusted reference can start a distinct run.
+            run = get_evaluation_run(first["evaluation_id"])
+            from evaluation.persistence import save_evaluation_result
+            save_evaluation_result(EvaluationResult(
+                evaluation_id=run.evaluation_id,
+                answer_id=run.answer_id,
+                conversation_id=run.conversation_id,
+                status="completed",
+                reference_available=False,
+                metrics=[],
+                created_at=run.created_at,
+                updated_at=datetime.now(timezone.utc),
+            ))
+            second = self.client.post("/api/evaluation/run", json={
+                "answer_id": self.answer_id,
+                "conversation_id": self.conversation_id,
+                "reference_answer": "Trusted reference answer.",
+            }).json()
+        self.assertNotEqual(first["evaluation_id"], second["evaluation_id"])
 
     def test_unexpected_background_failure_is_sanitized_and_persisted(self) -> None:
         with patch(

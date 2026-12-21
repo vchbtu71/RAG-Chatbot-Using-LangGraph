@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 from statistics import mean
 from typing import Any, Awaitable, Callable
 
@@ -25,6 +26,8 @@ from evaluation.schemas import EvaluationResult, MetricResult
 MetricRunner = Callable[
     [str, dict[str, Any]], Awaitable[tuple[float, str | None]]
 ]
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class AnswerSnapshotNotFound(LookupError):
@@ -67,7 +70,15 @@ def _metric_inputs(
             "response": answer,
             "retrieved_contexts": contexts,
         }
-    if key in {"context_precision", "context_recall"}:
+    if key == "context_precision":
+        if reference_answer:
+            return {
+                "user_input": question,
+                "reference": reference_answer,
+                "retrieved_contexts": contexts,
+            }
+        return {"user_input": question, "response": answer, "retrieved_contexts": contexts}
+    if key == "context_recall":
         if not reference_answer:
             raise ValueError(f"{key} requires a reference answer.")
         return {
@@ -163,7 +174,12 @@ async def evaluate_answer(
                     raise model_error
                 else:
                     assert models is not None
-                    score, reason = await score_metric(definition.key, inputs, models=models)
+                    score, reason = await score_metric(
+                        definition.key,
+                        inputs,
+                        models=models,
+                        reference_available=reference_answer is not None,
+                    )
                 explanation = definition.explanation
                 if reason:
                     explanation = f"{explanation} RAGAS note: {reason}"
@@ -175,11 +191,21 @@ async def evaluate_answer(
                     evaluated_at=evaluated_at,
                 ))
             except Exception as exc:
+                from evaluation.ragas_evaluator import describe_evaluation_error, evaluation_error_diagnostics
+
+                explanation = describe_evaluation_error(exc)
+                root_type, status_code = evaluation_error_diagnostics(exc)
+                _LOGGER.warning(
+                    "RAGAS metric failed metric=%s error_type=%s provider_status=%s",
+                    definition.key,
+                    root_type,
+                    status_code,
+                )
                 results.append(MetricResult(
                     metric_name=definition.name,
                     score=None,
                     status="failed",
-                    explanation=f"Evaluation failed ({type(exc).__name__}). Check the evaluator configuration and provider quota.",
+                    explanation=explanation,
                     evaluated_at=evaluated_at,
                 ))
     finally:

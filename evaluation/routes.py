@@ -9,7 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Path as ApiPath, 
 from fastapi.responses import FileResponse
 
 from evaluation.persistence import (
-    create_evaluation_run,
+    create_or_get_active_evaluation_run,
     get_answer_snapshot,
     get_answer_snapshot_by_id,
     get_evaluation_result,
@@ -133,7 +133,7 @@ def start_evaluation(
         )
 
     try:
-        run = create_evaluation_run(request.answer_id, request.conversation_id)
+        run, created = create_or_get_active_evaluation_run(request.answer_id, request.conversation_id)
     except Exception as exc:
         _LOGGER.error("Could not start evaluation (%s)", type(exc).__name__)
         raise HTTPException(
@@ -141,13 +141,14 @@ def start_evaluation(
             detail="Could not start evaluation.",
         ) from None
 
-    background_tasks.add_task(
-        _execute_evaluation,
-        run.evaluation_id,
-        request.answer_id,
-        request.conversation_id,
-        request.reference_answer,
-    )
+    if created:
+        background_tasks.add_task(
+            _execute_evaluation,
+            run.evaluation_id,
+            request.answer_id,
+            request.conversation_id,
+            request.reference_answer,
+        )
     return EvaluationRunStarted(
         evaluation_id=run.evaluation_id,
         answer_id=run.answer_id,

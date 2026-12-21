@@ -65,9 +65,12 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
   const [referenceDraft, setReferenceDraft] = useState("");
-  const [view, setView] = useState("answer");
+  const [view, setView] = useState("response");
   const activeRun = runs.find((run) => run.evaluation_id === selectedId) || null;
   const didStart = useRef("");
+  const startLock = useRef(false);
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
 
   const refreshHistory = useCallback(async (signal) => {
     const history = (await getAnswerHistory(answer.answer_id, signal))
@@ -77,6 +80,8 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
   }, [answer.answer_id]);
 
   const createRun = useCallback(async (referenceAnswer = null) => {
+    if (startLock.current) return null;
+    startLock.current = true;
     setStarting(true);
     setError("");
     try {
@@ -88,6 +93,7 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
       setError(reason.message);
       return null;
     } finally {
+      startLock.current = false;
       setStarting(false);
     }
   }, [answer.answer_id, conversationId]);
@@ -137,6 +143,10 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
         if (stopped) return;
         setError("");
         setRuns((current) => current.map((run) => run.evaluation_id === selectedId ? latest : run));
+        if (latest.status === "failed" && selectedId === latest.evaluation_id) {
+          const previousSuccess = runsRef.current.find((run) => run.evaluation_id !== latest.evaluation_id && run.status === "completed");
+          if (previousSuccess) setSelectedId(previousSuccess.evaluation_id);
+        }
         if (!TERMINAL.has(latest.status)) timeoutId = window.setTimeout(poll, 1800);
       } catch (reason) {
         if (!stopped && reason.name !== "AbortError") {
@@ -155,16 +165,16 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
 
   async function rerun() {
     const created = await createRun(referenceDraft.trim() || null);
-    if (created) {
-      setReferenceDraft("");
-      try { await refreshHistory(); } catch { /* The new run remains available in local state. */ }
-    }
+    if (created) setReferenceDraft("");
   }
 
   const metrics = activeRun?.metrics || [];
   const metricByName = new Map(metrics.map((metric) => [metric.metric_name.toLowerCase(), metric]));
   const availableCount = metrics.filter((metric) => metric.status === "completed" && typeof metric.score === "number").length;
   const referenceAvailable = activeRun?.reference_available === true;
+  const evaluationInProgress = runs.some((run) => run.status === "pending" || run.status === "running");
+  const newestRun = runs[0] || null;
+  const newestFailedRun = newestRun?.status === "failed" ? newestRun : null;
 
   return (
     <aside className="evaluation-panel" aria-label="Answer evaluation" aria-busy={loading || starting}>
@@ -173,19 +183,36 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
         <button type="button" className="evaluation-close" onClick={onClose} aria-label="Close evaluation panel"><X size={18} /></button>
       </header>
       <nav className="evaluation-tabs" aria-label="Evaluation views">
+        <button type="button" className={view === "response" ? "active" : ""} onClick={() => setView("response")}>Response</button>
         <button type="button" className={view === "answer" ? "active" : ""} onClick={() => setView("answer")}>Answer metrics</button>
         <button type="button" className={view === "workspace" ? "active" : ""} onClick={() => setView("workspace")}>Workspace analytics</button>
         <button type="button" className={view === "benchmark" ? "active" : ""} onClick={() => setView("benchmark")}>Benchmark</button>
       </nav>
       <div className="evaluation-panel-scroll">
-        {error && <div className="evaluation-error" role="alert">{error}</div>}
-        {view === "benchmark" ? <BenchmarkDashboard /> : view === "workspace" ? <Analytics /> : loading ? <div className="evaluation-loading"><span className="spin"><Activity size={18} /></span>Loading saved evaluation data…</div> : (
+        {view === "answer" && error && <div className="evaluation-error" role="alert">{error}</div>}
+        {view === "response" ? (loading ? <div className="evaluation-loading"><span className="spin"><Activity size={18} /></span>Loading response analytics...</div> : <ResponseAnalytics data={responseAnalytics} error={responseAnalyticsError} answerId={answer.answer_id} />) : view === "benchmark" ? <BenchmarkDashboard /> : view === "workspace" ? <Analytics /> : loading ? <div className="evaluation-loading"><span className="spin"><Activity size={18} /></span>Loading saved evaluation data…</div> : (
           <>
-            <ResponseAnalytics data={responseAnalytics} error={responseAnalyticsError} answerId={answer.answer_id} />
             <section className="evaluation-summary">
               <div><span className={`evaluation-status status-${activeRun?.status || "pending"}`}>{statusLabel(activeRun?.status)}</span><small>{activeRun ? new Date(activeRun.updated_at || activeRun.created_at).toLocaleString() : "No evaluation run selected"}</small></div>
               <strong>{typeof activeRun?.overall_score === "number" ? `${(activeRun.overall_score * 100).toFixed(0)}%` : "—"}</strong>
               <p>{availableCount} of {METRIC_NAMES.length} metrics scored</p>
+            </section>
+            {newestFailedRun && activeRun?.evaluation_id !== newestFailedRun.evaluation_id && <div className="evaluation-run-fallback" role="status">
+              The latest run failed. Showing the previous successful run <strong>{activeRun?.evaluation_id.slice(0, 8)}</strong>.
+              <button type="button" onClick={() => setSelectedId(newestFailedRun.evaluation_id)}>View failed run {newestFailedRun.evaluation_id.slice(0, 8)}</button>
+            </div>}
+
+            <button type="button" className="evaluation-rerun evaluation-rerun-primary" onClick={rerun} disabled={starting || evaluationInProgress}>
+              {starting ? "Starting evaluation…" : evaluationInProgress ? "Evaluation in progress…" : "Run Evaluation Again"}
+            </button>
+
+            <section className="evaluation-section evaluation-collapsible-section">
+              <details className="evaluation-collapsible">
+                <summary><span>Reference answer</span><span>{referenceAvailable ? "Supplied" : "Optional"}</span></summary>
+                {referenceAvailable && activeRun?.reference_answer ? <blockquote className="evaluation-reference">{activeRun.reference_answer}</blockquote> : <p className="evaluation-muted">No reference answer was supplied. Context recall and answer correctness require one. Context precision uses the RAGAS reference-free variant.</p>}
+                <label className="evaluation-reference-label" htmlFor="evaluation-reference-input">Reference answer for the next run <span>Optional</span></label>
+                <textarea id="evaluation-reference-input" value={referenceDraft} onChange={(event) => setReferenceDraft(event.target.value)} placeholder="Paste a trusted reference answer…" rows={3} />
+              </details>
             </section>
 
             <section className="evaluation-section">
@@ -205,14 +232,6 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
                   );
                 })}
               </div>
-            </section>
-
-            <section className="evaluation-section">
-              <div className="evaluation-section-heading"><h3>Reference answer</h3></div>
-              {referenceAvailable && activeRun?.reference_answer ? <blockquote className="evaluation-reference">{activeRun.reference_answer}</blockquote> : <p className="evaluation-muted">No reference answer was supplied. Context precision, context recall, and answer correctness require one.</p>}
-              <label className="evaluation-reference-label" htmlFor="evaluation-reference-input">Reference answer for the next run <span>Optional</span></label>
-              <textarea id="evaluation-reference-input" value={referenceDraft} onChange={(event) => setReferenceDraft(event.target.value)} placeholder="Paste a trusted reference answer…" rows={3} />
-              <button type="button" className="evaluation-rerun" onClick={rerun} disabled={starting}>{starting ? "Starting…" : "Run Evaluation Again"}</button>
             </section>
 
             <EvaluationRunHistory runs={runs} selectedId={selectedId} onSelect={setSelectedId} />
