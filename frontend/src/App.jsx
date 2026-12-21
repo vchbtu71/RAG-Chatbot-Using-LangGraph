@@ -171,7 +171,6 @@ function WorkspaceApp() {
     }));
   }, [docs]);
 
-  const readyDocs = docs.some(d => d.status === "ready");
   function toggleDocument(id) {
     setSelectedDocIds(current => {
       const base = current ?? docs.filter(doc => doc.status === "ready").map(doc => doc.id);
@@ -188,16 +187,57 @@ function WorkspaceApp() {
   }, [threadId,pending]);
 
   useEffect(() => {
-    if (!queuedRef.current || pending || loading || !profile || busy) return;
-    const prompt = queuedRef.current;
-    if (docs.some(d => d.status === "failed")) {
-      queuedRef.current = ""; setQueuedQuestion(""); setDraft(prompt);
-      setError("A document failed to index. Retry it, then send your question again."); return;
+    const queued = queuedRef.current;
+    if (!queued || loading || !profile || busy) return;
+    if (queued.threadId && queued.threadId !== threadId) {
+      queuedRef.current = null;
+      setQueuedQuestion("");
+      return;
     }
-    if (!readyDocs) return;
-    queuedRef.current = ""; setQueuedQuestion("");
-    void sendMessage(prompt);
-  }, [pending, loading, busy, profile, readyDocs, docs]);
+    const attachments = queued.uploadKeys.map(key => uploadItems.find(item => item.uploadKey === key));
+    if (attachments.some(item => !item)) {
+      if (uploading) return;
+      queuedRef.current = null; setQueuedQuestion(""); setDraft(queued.prompt);
+      setError("A required upload was removed before it became ready. Attach it again and retry.");
+      return;
+    }
+    const failedUpload = attachments.find(item => item.status === "failed" && !item.docId);
+    if (failedUpload) {
+      queuedRef.current = null; setQueuedQuestion(""); setDraft(queued.prompt);
+      setError(`Upload failed for ${failedUpload.name}. Retry or re-upload it before asking.`);
+      return;
+    }
+    if (attachments.some(item => !item.docId)) return;
+    const documentIds = [...new Set([...queued.documentIds, ...attachments.map(item => item.docId)])];
+    const required = documentIds.map(id => docs.find(doc => doc.id === id));
+    if (required.some(doc => !doc)) {
+      if (uploading) return;
+      queuedRef.current = null; setQueuedQuestion(""); setDraft(queued.prompt);
+      setError("A required document is no longer available in this conversation. Select or attach it again.");
+      return;
+    }
+    const activeReuploads = new Set(uploadItems.filter(item => item.docId && item.status === "uploading").map(item => item.docId));
+    const failed = required.find(doc => doc.status === "failed" && !activeReuploads.has(doc.id));
+    if (failed) {
+      setError(`${failed.filename} failed to index. Retry or re-upload it before asking.`);
+      return;
+    }
+    if (required.some(doc => ["queued", "indexing"].includes(doc.status) || activeReuploads.has(doc.id))) return;
+    const unavailable = required.find(doc => doc.status !== "ready");
+    if (unavailable) {
+      queuedRef.current = null; setQueuedQuestion(""); setDraft(queued.prompt);
+      setError(`${unavailable.filename} is unavailable. Refresh the document list and try again.`);
+      return;
+    }
+    if (!documentIds.length) {
+      queuedRef.current = null; setQueuedQuestion(""); setDraft(queued.prompt);
+      setError("No required document was accepted. Re-upload the file before asking.");
+      return;
+    }
+    queuedRef.current = null;
+    setQueuedQuestion("");
+    void sendMessage(queued.prompt, {documentIds});
+  }, [loading, profile, busy, threadId, uploadItems, uploading, docs]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -227,6 +267,7 @@ function WorkspaceApp() {
 
   async function openThread(id) {
     const version = ++navigation.current;
+    queuedRef.current = null; setQueuedQuestion("");
     setUploadItems([]);
     setLoading(true); setEvaluationAnswer(null); setError(""); setSidebarOpen(false);
     try {
@@ -240,6 +281,7 @@ function WorkspaceApp() {
 
   function newThread() {
     ++navigation.current;
+    queuedRef.current = null; setQueuedQuestion("");
     setUploadItems([]);
     setThreadId(null); sessionStorage.removeItem("nova-thread-id");
     setMessages([]); setDocs([]); setSelectedDocIds(null); setEvaluationAnswer(null);
@@ -274,7 +316,8 @@ function WorkspaceApp() {
       return false;
     }
     setUploading(true); setError("");
-    const local = files.map(file => ({name:file.name,size:file.size,started:Date.now(),status:"uploading"}));
+    const local = files.map((file,index) => ({uploadKey:`${Date.now()}-${index}-${Math.random().toString(36).slice(2)}`,
+      name:file.name,size:file.size,started:Date.now(),status:"uploading"}));
     setUploadItems(local); setUploadClock(Date.now());
     let id;
     try {
@@ -282,11 +325,14 @@ function WorkspaceApp() {
       for (const [index,file] of files.entries()) {
         const form = new FormData(); form.append("file",file);
         const accepted = await api("/threads/"+id+"/documents",{method:"POST",body:form});
-        local[index].docId = accepted.id;
+        local[index] = {...local[index],docId:accepted.id,status:"queued"};
+        setUploadItems([...local]);
       }
-      setUploadItems(local.map(item => ({...item,status:"queued"})));
       return true;
-    } catch(e) {setUploadItems(local.map(item => ({...item,status:"failed",error:e.message})));setError(e.message); return false;}
+    } catch(e) {
+      setUploadItems(local.map(item => item.docId ? item : {...item,status:"failed",error:e.message}));
+      setError(e.message); return false;
+    }
     finally {
       try { if(id) setDocs(await api("/threads/"+id+"/documents")); }
       catch(e) {setError(e.message);}
@@ -312,6 +358,7 @@ function WorkspaceApp() {
   }
 
   async function retryDoc(id) {
+    setError("");
     try {
       await api("/threads/"+threadId+"/documents/"+id+"/retry",{method:"POST"});
       setDocs(await api("/threads/"+threadId+"/documents"));
@@ -352,15 +399,44 @@ function WorkspaceApp() {
   async function sendMessage(text = draft, options = {}) {
     const prompt = text.trim();
     if (!prompt || locked) return;
-    const documentDependent = /\b(document|pdf|file|upload(?:ed)?|report|these|both|compare|according to|in the)\b/i.test(prompt);
-    if (pending && documentDependent) {
-      if (!queuedRef.current) { queuedRef.current = prompt; setQueuedQuestion(prompt); setDraft(""); setError(""); }
-      else setError("A document question is already queued. Cancel it before queuing another.");
+    if (queuedRef.current) return;
+    const selectedScope = options.documentIds ?? selectedDocIds ?? docs.filter(doc => doc.status === "ready").map(doc => doc.id);
+    const attachedItems = uploadItems.filter(item => {
+      if (!item.docId) return item.status === "uploading";
+      const doc = docs.find(entry => entry.id === item.docId);
+      return !(selectedDocIds !== null && doc?.status === "ready" && !selectedDocIds.includes(item.docId));
+    });
+    const failedUpload = uploadItems.find(item => item.status === "failed" && !item.docId);
+    if (failedUpload) {
+      setError(`Upload failed for ${failedUpload.name}. Retry or re-upload it before asking.`);
       return;
     }
-    if (queuedRef.current) return;
-    if (documentDependent && docs.length && !readyDocs) {
-      setError("Documents are not ready yet. Your question is preserved; retry after indexing finishes."); return;
+    const documentIds = [...new Set([...selectedScope, ...attachedItems.map(item => item.docId).filter(Boolean)])];
+    const uploadKeys = attachedItems.filter(item => !item.docId).map(item => item.uploadKey);
+    const required = documentIds.map(id => docs.find(doc => doc.id === id));
+    const activeReuploads = new Set(uploadItems.filter(item => item.docId && item.status === "uploading").map(item => item.docId));
+    const failedDocument = required.find(doc => doc?.status === "failed" && !activeReuploads.has(doc.id));
+    if (failedDocument) {
+      setError(`${failedDocument.filename} failed to index. Retry or re-upload it before asking.`);
+      return;
+    }
+    if (uploadKeys.length || (uploading && required.some(doc => !doc)) ||
+        required.some(doc => doc && (["queued", "indexing"].includes(doc.status) || activeReuploads.has(doc.id)))) {
+      queuedRef.current = {prompt, documentIds, uploadKeys, threadId};
+      setQueuedQuestion(prompt);
+      setDraft("");
+      setError("");
+      return;
+    }
+    const missingDocument = required.find(doc => !doc);
+    if (missingDocument) {
+      setError("A selected document is no longer available in this conversation. Refresh the document list and retry.");
+      return;
+    }
+    const unavailableDocument = required.find(doc => doc.status !== "ready");
+    if (unavailableDocument) {
+      setError(`${unavailableDocument.filename} is unavailable. Refresh or re-upload it before asking.`);
+      return;
     }
     if (!options.regenerate) {
       // A completed upload card is only a composer attachment status. Keep
@@ -376,7 +452,7 @@ function WorkspaceApp() {
       const id = await ensureThread();
       if (!options.regenerate) setMessages(current => [...current,{role:"user",content:prompt}]);
       streamController.current = new AbortController();
-      const result = await streamAnswer("/threads/"+id+"/messages",{message:prompt,model,document_ids:selectedDocIds || undefined,regenerate:Boolean(options.regenerate)}, event => {
+      const result = await streamAnswer("/threads/"+id+"/messages",{message:prompt,model,document_ids:documentIds,regenerate:Boolean(options.regenerate)}, event => {
         if (event.type === "token") setPartial(s=>s+event.value);
         if (event.type === "reset_tokens") setPartial("");
         if (event.type === "activity") setActivity(event.value);
@@ -396,6 +472,14 @@ function WorkspaceApp() {
       } else {setError(e.message); if (!options.regenerate) setDraft(prompt);}
     }
     finally {streamController.current = null;setBusy(false); setPartial(""); setActivity("");}
+  }
+
+  function cancelQueuedQuestion() {
+    const prompt = queuedRef.current?.prompt || queuedQuestion;
+    queuedRef.current = null;
+    setQueuedQuestion("");
+    setDraft(prompt);
+    setError("");
   }
 
   function stopStream() { streamController.current?.abort(); }
@@ -647,7 +731,7 @@ function WorkspaceApp() {
             </article>;
           })}
           {pending && !uploadItems.length && <div className="document-pill" role="status">Documents are indexing. You can ask questions while processing continues.</div>}
-          {queuedQuestion && <div className="document-pill" role="status">Question queued until documents are ready: “{queuedQuestion}” <button type="button" onClick={() => {queuedRef.current="";setQueuedQuestion("");setDraft(queuedQuestion);}}>Cancel queue</button></div>}
+          {queuedQuestion && <div className="document-pill" role="status">Waiting for document indexing... Queued question: “{queuedQuestion}” <button type="button" onClick={cancelQueuedQuestion}>Cancel</button></div>}
           {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div>}
           <div className="composer">
             <textarea

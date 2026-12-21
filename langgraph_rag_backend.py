@@ -322,12 +322,12 @@ def classify_intent(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
     except Exception as exc:
         LOG.warning("Intent classification failed (%s); applying deterministic fallback", type(exc).__name__)
         selected = fallback
-    # An explicit, authorized document selection is a request to ground ordinary
-    # questions in those files. Do not let a model's generic or speculative web
-    # route bypass the selected corpus; explicit current/web requests still use
-    # the web tool based on the deterministic fallback.
-    if requested_scope and selected in {"general", "web"} and fallback != "web":
+    # An explicit, authorized document selection is an instruction to ground the
+    # turn in those files. A classifier or heuristic cannot silently bypass it.
+    # Users who want general/web-only behavior send an empty document scope.
+    if requested_scope:
         selected = "documents"
+        clarification = ""
     if fallback == "documents" and not ready_docs and selected == "general":
         selected = "documents"
     if selected == "clarification":

@@ -331,6 +331,61 @@ class WorkspaceApiTests(unittest.TestCase):
             files={"file":("image.png",b"%PDF-1.7 not an image","image/png")})
         self.assertEqual(response.status_code,415,response.text)
 
+    def test_chat_with_processing_document_returns_retriable_before_llm_execution(self):
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) "
+                         "VALUES ('pending-grounded',?,'pending.pdf','indexing',?,?)",
+                         (self.thread,b"%PDF-1.7",time.time()))
+        with patch("api.run_turn") as run_turn:
+            response=self.client.post(self.base+"/messages",headers=self.owner,json={
+                "message":"Explain this.","document_ids":["pending-grounded"]})
+        self.assertEqual(response.status_code,409,response.text)
+        self.assertEqual(response.json()["detail"]["code"],"documents_processing")
+        self.assertTrue(response.json()["detail"]["retriable"])
+        self.assertEqual(response.json()["detail"]["documents"][0]["document_id"],"pending-grounded")
+        run_turn.assert_not_called()
+
+    def test_chat_with_failed_document_is_actionable_and_cross_thread_ids_are_private(self):
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) "
+                         "VALUES ('failed-grounded',?,'failed.pdf','failed',?,?)",
+                         (self.thread,b"%PDF-1.7",time.time()))
+        with patch("api.run_turn") as run_turn:
+            failed=self.client.post(self.base+"/messages",headers=self.owner,json={
+                "message":"Explain this.","document_ids":["failed-grounded"]})
+        self.assertEqual(failed.status_code,409,failed.text)
+        self.assertEqual(failed.json()["detail"]["code"],"documents_failed")
+        self.assertIn("Retry or re-upload",failed.json()["detail"]["message"])
+        run_turn.assert_not_called()
+
+        other_thread=self.client.post("/api/threads",headers=self.visitor).json()["id"]
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) "
+                         "VALUES ('private-other-doc',?,'private.pdf','ready',?,?)",
+                         (other_thread,b"%PDF-1.7",time.time()))
+        cross_thread=self.client.post(self.base+"/messages",headers=self.owner,json={
+            "message":"Explain this.","document_ids":["private-other-doc"]})
+        self.assertEqual(cross_thread.status_code,404,cross_thread.text)
+
+    def test_empty_document_scope_preserves_general_chat_without_retrieval(self):
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,vector_version,embedding_model) "
+                         "VALUES ('intentionally-deselected',?,'facts.pdf','ready',2,?)",(self.thread,DENSE))
+        from langgraph_rag_backend import IntentDecision
+        fake_client = unittest.mock.Mock()
+        fake_client.stream.return_value = [unittest.mock.Mock(text="Cloud computing uses remote servers.")]
+        with patch("langgraph_rag_backend._invoke_structured",return_value=IntentDecision(route="general")), \
+                patch("langgraph_rag_backend.search") as search, patch(
+                    "langgraph_rag_backend.client", return_value=fake_client):
+            response=self.client.post(self.base+"/messages",headers=self.owner,json={
+                "message":"Explain cloud computing.","document_ids":[]})
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(response.json()["selected_route"],"general")
+        self.assertEqual(response.json()["selected_document_ids"],[])
+        self.assertEqual(response.json()["retrieval_status"],"not_performed")
+        self.assertEqual(response.json()["retrieved_chunk_count"],0)
+        search.assert_not_called()
+
     def test_failed_document_retry_keeps_original_and_reuses_record(self):
         with db() as conn:
             conn.execute("INSERT INTO docs(id,thread,filename,status,error,original,created) "
@@ -501,6 +556,7 @@ class WorkspaceApiTests(unittest.TestCase):
         self.assertEqual(response.status_code,200,response.text)
         self.assertEqual(len(response.json()["sources"]),1)
         self.assertEqual(response.json()["selected_route"],"documents")
+        self.assertEqual(response.json()["selected_document_ids"],["selected-doc"])
         self.assertEqual(response.json()["retrieval_status"],"retrieved")
         self.assertEqual(response.json()["retrieved_chunk_count"],1)
         self.assertEqual(response.json()["retrieval_counts"],{
@@ -511,6 +567,7 @@ class WorkspaceApiTests(unittest.TestCase):
         self.assertEqual(len(history[-1]["sources"]),1)
         self.assertEqual(history[-1]["retrieval_status"],"retrieved")
         self.assertEqual(history[-1]["retrieval_counts"]["dense"],2)
+        self.assertEqual(history[-1]["selected_document_ids"],["selected-doc"])
         self.assertEqual(history[-1]["retrieved_chunk_count"],1)
         snapshot = self.client.get(f"/api/evaluation/answer/{history[-1]['answer_id']}/snapshot",
                                    params={"conversation_id":self.thread},headers=self.owner)
@@ -655,6 +712,7 @@ class WorkspaceApiTests(unittest.TestCase):
                     params={"conversation_id":self.thread},headers=self.owner).json()
                 self.assertEqual(snapshot["contexts"],[{"content":item["content"],"metadata":item["metadata"]}
                                                          for item in explicit["sources"]])
+                self.assertEqual(snapshot["selected_document_ids"],[uploaded[0]])
                 self.assertEqual(snapshot["retrieved_chunk_count"],len(snapshot["contexts"]))
 
                 captured=[]

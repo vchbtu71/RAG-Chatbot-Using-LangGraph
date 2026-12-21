@@ -221,7 +221,7 @@ The 100 MiB PDF limit is an upload-acceptance ceiling, not a guarantee that a ho
 ### 2. Question to grounded answer
 
 1. FastAPI authenticates the session, checks conversation ownership, validates the model and request, and accepts normal JSON or NDJSON streaming.
-2. `classify_intent` selects a route. General questions do not need document retrieval. Document questions are restricted to ready, authorized documents and the user's selection.
+2. The composer sends the exact selected/attached document IDs. If a request arrives before indexing is ready, the backend returns a structured retriable response without invoking the graph. The browser keeps the query queued and sends it once those exact files are ready. The graph cannot route an explicit nonempty document selection to general or web answering; an intentionally empty selection preserves adaptive general/web routing.
 3. The graph rewrites a query only when conversation context or a retrieval retry requires it. Dense and sparse retrieval run with matching authorization filters.
 4. RRF combines and deduplicates ranks. A configured cross-encoder may reorder candidates; if reranking is disabled or fails, fused ranking remains available.
 5. Context grading decides whether evidence is sufficient. Retrieval and answer repair each have bounded retry budgets and a graph execution deadline.

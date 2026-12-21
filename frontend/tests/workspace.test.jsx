@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App, { WorkspaceApp } from "../src/App.jsx";
 import BenchmarkDashboard from "../src/evaluation/components/BenchmarkDashboard.jsx";
@@ -101,6 +101,114 @@ describe("critical ContextIQ workspace journeys", () => {
     expect(composer).toBeEnabled();
     fireEvent.change(composer, { target: { value: "What is in this PDF?" } });
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  });
+
+  it("queues an immediate PDF question with its exact ID and executes once after indexing", async () => {
+    let resolveUpload;
+    let documentFetches = 0;
+    apiMock.mockImplementation(async (path, options = {}) => {
+      if (path === "/profile") return { models: ["test-model"] };
+      if (path === "/threads") return [{ id: "thread-test", title: "Test conversation" }];
+      if (path === "/threads/thread-test") return { id: "thread-test", messages: [], documents: [] };
+      if (path === "/threads/thread-test/documents" && options.method === "POST") {
+        return new Promise(resolve => { resolveUpload = resolve; });
+      }
+      if (path === "/threads/thread-test/documents") {
+        documentFetches += 1;
+        return documentFetches === 1
+          ? [{ id: "pdf-doc-exact", filename: "facts.pdf", status: "indexing", pages: 0, chunks: 0 }]
+          : [{ id: "pdf-doc-exact", filename: "facts.pdf", status: "ready", pages: 1, chunks: 1 }];
+      }
+      throw new Error(`Unexpected mocked API call: ${path} ${options.method || "GET"}`);
+    });
+    await openWorkspace();
+    fireEvent.change(screen.getByLabelText("Attach documents"), { target: {
+      files: [new File(["pdf fixture"], "facts.pdf", { type: "application/pdf" })],
+    } });
+    await waitFor(() => expect(resolveUpload).toBeTypeOf("function"));
+    const composer = screen.getByRole("textbox", { name: "Message ContextIQ" });
+    fireEvent.change(composer, { target: { value: "Explain this." } });
+    fireEvent.keyDown(composer, { key: "Enter", shiftKey: false });
+    expect(screen.getByText(/Waiting for document indexing\.\.\./)).toBeInTheDocument();
+    expect(streamAnswerMock).not.toHaveBeenCalled();
+
+    await act(async () => resolveUpload({ id: "pdf-doc-exact", status: "queued" }));
+    expect(await screen.findByText(/Indexing/, { selector: ".processing-head span" })).toBeInTheDocument();
+    expect(streamAnswerMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(streamAnswerMock).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(streamAnswerMock.mock.calls[0][1].document_ids).toEqual(["pdf-doc-exact"]);
+    expect(screen.getAllByText("Explain this.")).toHaveLength(1);
+  });
+
+  it("cancels a queued image question and preserves its draft without running the model", async () => {
+    let resolveUpload;
+    apiMock.mockImplementation(async (path, options = {}) => {
+      if (path === "/profile") return { models: ["test-model"] };
+      if (path === "/threads") return [{ id: "thread-test", title: "Test conversation" }];
+      if (path === "/threads/thread-test") return { id: "thread-test", messages: [], documents: [] };
+      if (path === "/threads/thread-test/documents" && options.method === "POST") {
+        return new Promise(resolve => { resolveUpload = resolve; });
+      }
+      if (path === "/threads/thread-test/documents") return [];
+      throw new Error(`Unexpected mocked API call: ${path} ${options.method || "GET"}`);
+    });
+    await openWorkspace();
+    fireEvent.change(screen.getByLabelText("Attach documents"), { target: {
+      files: [new File(["image fixture"], "scan.png", { type: "image/png" })],
+    } });
+    await waitFor(() => expect(resolveUpload).toBeTypeOf("function"));
+    const composer = screen.getByRole("textbox", { name: "Message ContextIQ" });
+    fireEvent.change(composer, { target: { value: "What does this image say?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(screen.getByText(/Waiting for document indexing\.\.\./)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(composer).toHaveValue("What does this image say?");
+    await act(async () => resolveUpload({ id: "image-doc", status: "queued" }));
+    expect(streamAnswerMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed document question queued through retry and runs it after recovery", async () => {
+    let resolveUpload;
+    let retried = false;
+    apiMock.mockImplementation(async (path, options = {}) => {
+      if (path === "/profile") return { models: ["test-model"] };
+      if (path === "/threads") return [{ id: "thread-test", title: "Test conversation" }];
+      if (path === "/threads/thread-test") return { id: "thread-test", messages: [], documents: [] };
+      if (path === "/threads/thread-test/documents" && options.method === "POST") {
+        return new Promise(resolve => { resolveUpload = resolve; });
+      }
+      if (path === "/threads/thread-test/documents/doc-failed/retry") { retried = true; return { status: "queued" }; }
+      if (path === "/threads/thread-test/documents") return [retried
+        ? { id: "doc-failed", filename: "facts.pdf", status: "ready", pages: 1, chunks: 1 }
+        : { id: "doc-failed", filename: "facts.pdf", status: "failed", error: "Worker failed", pages: 0, chunks: 0 }];
+      throw new Error(`Unexpected mocked API call: ${path} ${options.method || "GET"}`);
+    });
+    await openWorkspace();
+    fireEvent.change(screen.getByLabelText("Attach documents"), { target: {
+      files: [new File(["pdf fixture"], "facts.pdf", { type: "application/pdf" })],
+    } });
+    await waitFor(() => expect(resolveUpload).toBeTypeOf("function"));
+    const composer = screen.getByRole("textbox", { name: "Message ContextIQ" });
+    fireEvent.change(composer, { target: { value: "Explain this." } });
+    fireEvent.keyDown(composer, { key: "Enter", shiftKey: false });
+    await act(async () => resolveUpload({ id: "doc-failed", status: "queued" }));
+    expect(await screen.findByText(/failed to index/)).toBeInTheDocument();
+    expect(streamAnswerMock).not.toHaveBeenCalled();
+    fireEvent.click(within(document.querySelector(".processing-card")).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(streamAnswerMock).toHaveBeenCalledTimes(1));
+    expect(streamAnswerMock.mock.calls[0][1].document_ids).toEqual(["doc-failed"]);
+  });
+
+  it("sends an empty scope when the user intentionally deselects the ready document", async () => {
+    const ready = { id: "doc-selected-off", filename: "facts.pdf", status: "ready", pages: 1, chunks: 1 };
+    await openWorkspace({ documents: [ready] });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Use facts.pdf for retrieval" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Message ContextIQ" }), {
+      target: { value: "What is a vector database?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(streamAnswerMock).toHaveBeenCalledTimes(1));
+    expect(streamAnswerMock.mock.calls[0][1].document_ids).toEqual([]);
   });
 
   it("shows separate PDF/image limits and rejects an oversized PDF before upload", async () => {

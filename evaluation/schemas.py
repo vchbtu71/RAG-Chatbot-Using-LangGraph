@@ -26,6 +26,7 @@ class AnswerSnapshot(BaseModel):
     grounding_valid: bool | None = None
     grounding_status: str | None = None
     selected_route: str | None = None
+    selected_document_ids: list[str] = Field(default_factory=list)
     retrieval_status: str | None = None
     retrieval_counts: dict[str, int] = Field(default_factory=dict)
     retrieved_chunk_count: int = 0

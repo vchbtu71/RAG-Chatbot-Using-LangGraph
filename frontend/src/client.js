@@ -42,8 +42,13 @@ export async function request(path, options = {}) {
       clearSession();
       window.dispatchEvent(new Event("contextiq-session-expired"));
     }
-    const error = new Error(typeof data.detail === "string" ? data.detail : "Request failed (" + response.status + ")");
+    const detail = data.detail;
+    const message = typeof detail === "string" ? detail
+      : typeof detail?.message === "string" ? detail.message
+        : "Request failed (" + response.status + ")";
+    const error = new Error(message);
     error.status = response.status;
+    if (detail && typeof detail === "object") error.detail = detail;
     throw error;
   }
   return response;

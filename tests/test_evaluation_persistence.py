@@ -35,6 +35,7 @@ class EvaluationPersistenceTests(unittest.TestCase):
             grounding_valid=True,
             grounding_status="verified",
             selected_route="documents",
+            selected_document_ids=["doc-persistence-1","doc-persistence-2"],
             retrieval_status="retrieved",
             retrieval_counts={"dense":3,"sparse":2,"rrf":3,"reranked":2,"context_accepted":2},
         )
@@ -111,6 +112,7 @@ class EvaluationPersistenceTests(unittest.TestCase):
         self.assertEqual(restored.retrieval_status,"retrieved")
         self.assertEqual(restored.retrieval_counts["dense"],3)
         self.assertEqual(restored.retrieval_counts["context_accepted"],2)
+        self.assertEqual(restored.selected_document_ids,["doc-persistence-1","doc-persistence-2"])
         self.assertEqual(restored.contexts[0].content,"Exact source context")
 
     def test_result_and_reference_persist_after_connection_reopen(self) -> None:
@@ -261,6 +263,7 @@ class EvaluationPersistenceTests(unittest.TestCase):
 
         self.assertEqual(restored.contexts[0].content, "old captured context")
         self.assertIsNone(restored.grounding_valid)
+        self.assertEqual(restored.selected_document_ids,[])
         self.assertEqual(restored.retrieved_chunk_count,1)
         self.assertTrue(results_table_exists)
 

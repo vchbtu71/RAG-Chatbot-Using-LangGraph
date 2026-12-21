@@ -154,7 +154,7 @@ class AdvancedRetrievalTests(unittest.TestCase):
         self.assertEqual(result["authorized_document_scope"], ["doc2"])
 
     def test_selected_document_question_does_not_take_speculative_web_route(self):
-        state = {"messages": [HumanMessage(content="What was Northstar Systems revenue in fiscal 2025?")]}
+        state = {"messages": [HumanMessage(content="What is the latest web update about Northstar Systems?")]}
         config = {"configurable": {"thread_id": "thread", "user_id": "owner", "document_ids": ["doc2"]}}
         with patch("langgraph_rag_backend._invoke_structured", return_value=IntentDecision(route="web")):
             result = classify_intent(state, config)

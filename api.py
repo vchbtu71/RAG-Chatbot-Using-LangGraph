@@ -316,6 +316,7 @@ def history(thread_id: str):
                              "grounding_valid":snap.grounding_valid if snap else None,
                              "grounding_status":snap.grounding_status if snap else None,
                              "selected_route":snap.selected_route if snap else None,
+                             "selected_document_ids":snap.selected_document_ids if snap else [],
                              "retrieval_status":snap.retrieval_status if snap else None,
                              "retrieval_counts":snap.retrieval_counts if snap else {},
                              "retrieved_chunk_count":snap.retrieved_chunk_count if snap else 0,
@@ -759,6 +760,9 @@ def delete_document(thread_id: str, doc_id: str):
 def run_turn(uid, thread, body, listener, request_id=None):
     with thread_lease(thread):
         check_owner(uid, thread)
+        # Recheck under the conversation lease so indexing/deletion cannot race
+        # the earlier HTTP validation and silently broaden the retrieval scope.
+        validate_document_scope(thread,body.document_ids)
         started = time.perf_counter()
         meter = UsageMetadataCallbackHandler()
         trace = []
@@ -806,6 +810,10 @@ def run_turn(uid, thread, body, listener, request_id=None):
         if not isinstance(grounding_valid, bool):
             grounding_valid = None
         selected_route=result.get("selected_route")
+        selected_document_ids=(list(body.document_ids) if body.document_ids is not None
+                               else list(result.get("authorized_document_scope",[]) or []))
+        if selected_route != "documents":
+            selected_document_ids=[]
         retrieval_status=result.get("retrieval_status") or ("retrieved" if contexts else "not_performed")
         retrieval_counts=result.get("retrieval_counts")
         if not isinstance(retrieval_counts,dict):
@@ -826,7 +834,8 @@ def run_turn(uid, thread, body, listener, request_id=None):
         evaluations.save_answer_snapshot(answer_id=answer.id,conversation_id=thread,question=body.message,
                                          answer=answer.text,contexts=contexts,grounding_valid=grounding_valid,
                                          grounding_status=grounding_status,
-                                         selected_route=selected_route,retrieval_status=retrieval_status,
+                                         selected_route=selected_route,selected_document_ids=selected_document_ids,
+                                         retrieval_status=retrieval_status,
                                          retrieval_counts=retrieval_counts)
         usage_summary = calculate_answer_usage(meter.usage_metadata, body.model, model_prices())
         inp, out, cost = (usage_summary["input_tokens"], usage_summary["output_tokens"],
@@ -840,6 +849,7 @@ def run_turn(uid, thread, body, listener, request_id=None):
         return {"answer":answer.text,"answer_id":answer.id,"sources":[c.model_dump() for c in contexts],
                 "grounding_valid":grounding_valid,"grounding_status":grounding_status,
                 "selected_route":selected_route,"retrieval_status":retrieval_status,
+                "selected_document_ids":selected_document_ids,
                 "retrieval_counts":retrieval_counts,"retrieved_chunk_count":len(contexts),
                 "evaluation_available":bool(contexts),"latency_ms":generation_latency_ms,"input_tokens":inp,
                 "output_tokens":out,"token_usage_status":usage_summary["token_usage_status"],
@@ -888,11 +898,56 @@ def model_prices():
         return {}
 
 
+def validate_document_scope(thread_id, requested_ids):
+    """Fail closed when the client names any document outside the ready thread scope."""
+    if requested_ids is None or not requested_ids:
+        return
+    if len(set(requested_ids)) != len(requested_ids):
+        raise HTTPException(422,"Selected document IDs must be unique.")
+    placeholders=",".join("?" for _ in requested_ids)
+    selected=rows(
+        f"SELECT id,filename,status FROM docs WHERE thread=? AND id IN ({placeholders})",
+        (thread_id,*requested_ids),
+    )
+    found={item["id"] for item in selected}
+    if found != set(requested_ids):
+        # This also covers documents owned by another conversation without
+        # disclosing which ID exists elsewhere.
+        raise HTTPException(404,"One or more selected documents were not found in this conversation.")
+    by_id={item["id"]:item for item in selected}
+    waiting=[by_id[id_] for id_ in requested_ids if by_id[id_]["status"] in {"queued","indexing"}]
+    failed=[by_id[id_] for id_ in requested_ids if by_id[id_]["status"] == "failed"]
+    unavailable=[by_id[id_] for id_ in requested_ids
+                 if by_id[id_]["status"] not in {"ready","queued","indexing","failed"}]
+    if waiting:
+        raise HTTPException(409,detail={
+            "code":"documents_processing","retriable":True,
+            "message":"Wait for the selected document indexing to finish before asking.",
+            "documents":[{"document_id":item["id"],"filename":item["filename"],"status":item["status"]}
+                         for item in waiting],
+        })
+    if failed:
+        raise HTTPException(409,detail={
+            "code":"documents_failed","retriable":True,
+            "message":"A selected document failed to index. Retry or re-upload it before asking.",
+            "documents":[{"document_id":item["id"],"filename":item["filename"],"status":item["status"]}
+                         for item in failed],
+        })
+    if unavailable:
+        raise HTTPException(409,detail={
+            "code":"documents_unavailable","retriable":False,
+            "message":"A selected document is being removed or is unavailable. Refresh the document list.",
+            "documents":[{"document_id":item["id"],"filename":item["filename"],"status":item["status"]}
+                         for item in unavailable],
+        })
+
+
 @private.post("/messages")
 def send(thread_id: str, body: ChatRequest, request: Request, uid=Depends(principal)):
     limit("chat:"+uid,20)
     if not body.message.strip() or body.model not in MODELS:
         raise HTTPException(422,"Enter a message and select a supported model.")
+    validate_document_scope(thread_id,body.document_ids)
     if "application/x-ndjson" not in request.headers.get("accept",""):
         try:
             return run_turn(uid,thread_id,body,lambda *_:None,request.state.request_id)
@@ -917,7 +972,9 @@ def send(thread_id: str, body: ChatRequest, request: Request, uid=Depends(princi
             emit("error","The model provider is busy. Please try again shortly.")
         except Exception as exc:
             LOG.warning("Chat failed (%s)",type(exc).__name__)
-            emit("error",exc.detail if isinstance(exc,HTTPException) else "Chat failed. Check the model provider and workspace services.")
+            detail=exc.detail if isinstance(exc,HTTPException) else None
+            message=detail if isinstance(detail,str) else detail.get("message") if isinstance(detail,dict) else None
+            emit("error",message or "Chat failed. Check the model provider and workspace services.")
         finally:
             events.put(None)
     threading.Thread(target=produce,daemon=True).start()

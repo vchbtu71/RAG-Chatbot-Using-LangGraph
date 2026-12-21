@@ -79,6 +79,7 @@ def initialize_evaluation_store() -> None:
                 grounding_valid INTEGER,
                 grounding_status TEXT,
                 selected_route TEXT,
+                selected_document_ids_json TEXT NOT NULL DEFAULT '[]',
                 retrieval_status TEXT,
                 retrieval_counts_json TEXT NOT NULL DEFAULT '{}',
                 retrieved_chunk_count INTEGER NOT NULL DEFAULT 0,
@@ -117,6 +118,8 @@ def initialize_evaluation_store() -> None:
             connection.execute("ALTER TABLE answer_snapshots ADD COLUMN grounding_status TEXT")
         if "selected_route" not in columns:
             connection.execute("ALTER TABLE answer_snapshots ADD COLUMN selected_route TEXT")
+        if "selected_document_ids_json" not in columns:
+            connection.execute("ALTER TABLE answer_snapshots ADD COLUMN selected_document_ids_json TEXT NOT NULL DEFAULT '[]'")
         if "retrieval_status" not in columns:
             connection.execute("ALTER TABLE answer_snapshots ADD COLUMN retrieval_status TEXT")
         if "retrieval_counts_json" not in columns:
@@ -142,6 +145,7 @@ def save_answer_snapshot(
     grounding_valid: bool | None = None,
     grounding_status: str | None = None,
     selected_route: str | None = None,
+    selected_document_ids: list[str] | None = None,
     retrieval_status: str | None = None,
     retrieval_counts: dict[str, int] | None = None,
 ) -> AnswerSnapshot:
@@ -156,6 +160,7 @@ def save_answer_snapshot(
         grounding_valid=grounding_valid,
         grounding_status=grounding_status,
         selected_route=selected_route,
+        selected_document_ids=selected_document_ids or [],
         retrieval_status=retrieval_status,
         retrieval_counts=retrieval_counts or {},
         retrieved_chunk_count=len(contexts),
@@ -165,8 +170,9 @@ def save_answer_snapshot(
         connection.execute(
             """INSERT INTO answer_snapshots
                (answer_id, conversation_id, question, answer, contexts_json, grounding_valid, grounding_status,
-                selected_route, retrieval_status, retrieval_counts_json, retrieved_chunk_count, captured_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                selected_route, selected_document_ids_json, retrieval_status, retrieval_counts_json,
+                retrieved_chunk_count, captured_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 snapshot.answer_id,
                 snapshot.conversation_id,
@@ -176,6 +182,7 @@ def save_answer_snapshot(
                 None if grounding_valid is None else int(grounding_valid),
                 grounding_status,
                 selected_route,
+                json.dumps(selected_document_ids or []),
                 retrieval_status,
                 json.dumps(retrieval_counts or {}),
                 len(contexts),
@@ -195,6 +202,7 @@ def _snapshot_from_row(row: sqlite3.Row) -> AnswerSnapshot:
         grounding_valid=(None if row["grounding_valid"] is None else bool(row["grounding_valid"])),
         grounding_status=row["grounding_status"],
         selected_route=row["selected_route"],
+        selected_document_ids=json.loads(row["selected_document_ids_json"] or "[]"),
         retrieval_status=row["retrieval_status"],
         retrieval_counts=json.loads(row["retrieval_counts_json"] or "{}"),
         retrieved_chunk_count=int(row["retrieved_chunk_count"] or 0),
