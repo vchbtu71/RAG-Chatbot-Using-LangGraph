@@ -99,6 +99,7 @@ function WorkspaceApp() {
   const [draft, setDraft] = useState("");
   const [queuedQuestion, setQueuedQuestion] = useState("");
   const queuedRef = useRef("");
+  const retrySubmissionRef = useRef(null);
   const streamController = useRef(null);
   const [docs, setDocs] = useState([]);
   const [selectedDocIds, setSelectedDocIds] = useState(null);
@@ -268,6 +269,7 @@ function WorkspaceApp() {
   async function openThread(id) {
     const version = ++navigation.current;
     queuedRef.current = null; setQueuedQuestion("");
+    retrySubmissionRef.current = null;
     setUploadItems([]);
     setLoading(true); setEvaluationAnswer(null); setError(""); setSidebarOpen(false);
     try {
@@ -282,6 +284,7 @@ function WorkspaceApp() {
   function newThread() {
     ++navigation.current;
     queuedRef.current = null; setQueuedQuestion("");
+    retrySubmissionRef.current = null;
     setUploadItems([]);
     setThreadId(null); sessionStorage.removeItem("nova-thread-id");
     setMessages([]); setDocs([]); setSelectedDocIds(null); setEvaluationAnswer(null);
@@ -400,7 +403,10 @@ function WorkspaceApp() {
     const prompt = text.trim();
     if (!prompt || locked) return;
     if (queuedRef.current) return;
-    const selectedScope = options.documentIds ?? selectedDocIds ?? docs.filter(doc => doc.status === "ready").map(doc => doc.id);
+    const retrySubmission = !options.regenerate && retrySubmissionRef.current?.prompt === prompt
+      ? retrySubmissionRef.current : null;
+    if (retrySubmissionRef.current && !retrySubmission) retrySubmissionRef.current = null;
+    const selectedScope = retrySubmission?.documentIds ?? options.documentIds ?? selectedDocIds ?? docs.filter(doc => doc.status === "ready").map(doc => doc.id);
     const attachedItems = uploadItems.filter(item => {
       if (!item.docId) return item.status === "uploading";
       const doc = docs.find(entry => entry.id === item.docId);
@@ -411,7 +417,8 @@ function WorkspaceApp() {
       setError(`Upload failed for ${failedUpload.name}. Retry or re-upload it before asking.`);
       return;
     }
-    const documentIds = [...new Set([...selectedScope, ...attachedItems.map(item => item.docId).filter(Boolean)])];
+    const documentIds = retrySubmission?.documentIds
+      ?? [...new Set([...selectedScope, ...attachedItems.map(item => item.docId).filter(Boolean)])];
     const uploadKeys = attachedItems.filter(item => !item.docId).map(item => item.uploadKey);
     const required = documentIds.map(id => docs.find(doc => doc.id === id));
     const activeReuploads = new Set(uploadItems.filter(item => item.docId && item.status === "uploading").map(item => item.docId));
@@ -448,11 +455,18 @@ function WorkspaceApp() {
       }));
     }
     setError(""); if (!options.regenerate) setDraft(""); setBusy(true); setPartial(""); setActivity("Starting"); setAgentEvents([]);
+    const submissionId = retrySubmission?.submissionId
+      || globalThis.crypto?.randomUUID?.()
+      || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     try {
       const id = await ensureThread();
-      if (!options.regenerate) setMessages(current => [...current,{role:"user",content:prompt}]);
+      if (!options.regenerate) setMessages(current => current.at(-1)?.role === "user"
+        && current.at(-1)?.submission_id === submissionId
+        ? current
+        : [...current,{role:"user",content:prompt,submission_id:submissionId}]);
       streamController.current = new AbortController();
-      const result = await streamAnswer("/threads/"+id+"/messages",{message:prompt,model,document_ids:documentIds,regenerate:Boolean(options.regenerate)}, event => {
+      const result = await streamAnswer("/threads/"+id+"/messages",{message:prompt,model,document_ids:documentIds,
+        submission_id:submissionId,regenerate:Boolean(options.regenerate)}, event => {
         if (event.type === "token") setPartial(s=>s+event.value);
         if (event.type === "reset_tokens") setPartial("");
         if (event.type === "activity") setActivity(event.value);
@@ -462,8 +476,10 @@ function WorkspaceApp() {
       setMessages(list=>options.regenerate
         ? [...list.slice(0,-1),{...result,role:"assistant",content:result.answer}]
         : [...list,{...result,role:"assistant",content:result.answer}]);
+      if (!options.regenerate && retrySubmissionRef.current?.submissionId === submissionId) retrySubmissionRef.current = null;
       setThreads(await api("/threads"));
     } catch (e) {
+      if (!options.regenerate) retrySubmissionRef.current = {prompt,documentIds,submissionId};
       if (e.name === "AbortError") {
         if (!options.regenerate) {
           setDraft(prompt);

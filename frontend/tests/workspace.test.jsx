@@ -167,6 +167,28 @@ describe("critical ContextIQ workspace journeys", () => {
     expect(streamAnswerMock).not.toHaveBeenCalled();
   });
 
+  it("retries a failed document query with the same submission and selected document IDs", async () => {
+    const ready = { id: "retry-doc", filename: "facts.pdf", status: "ready", pages: 1, chunks: 2 };
+    await openWorkspace({ documents: [ready] });
+    streamAnswerMock.mockRejectedValueOnce(new Error("The model provider is busy. Please try again shortly."));
+    fireEvent.change(screen.getByRole("textbox", { name: "Message ContextIQ" }), {
+      target: { value: "Explain this document." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByText(/model provider is busy/)).toBeInTheDocument();
+    expect(document.querySelectorAll(".message-row.user")).toHaveLength(1);
+    const firstRequest = streamAnswerMock.mock.calls[0][1];
+    expect(firstRequest.document_ids).toEqual(["retry-doc"]);
+    expect(firstRequest.submission_id).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("Updated answer [1].");
+    expect(streamAnswerMock).toHaveBeenCalledTimes(2);
+    expect(streamAnswerMock.mock.calls[1][1].document_ids).toEqual(["retry-doc"]);
+    expect(streamAnswerMock.mock.calls[1][1].submission_id).toBe(firstRequest.submission_id);
+    expect(document.querySelectorAll(".message-row.user")).toHaveLength(1);
+  });
+
   it("keeps a failed document question queued through retry and runs it after recovery", async () => {
     let resolveUpload;
     let retried = false;

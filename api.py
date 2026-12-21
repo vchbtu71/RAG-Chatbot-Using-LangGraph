@@ -139,6 +139,7 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1,max_length=10000)
     model: str = MODELS[0]
     document_ids: list[str] | None = Field(default=None, max_length=100)
+    submission_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     regenerate: bool = False
 
 
@@ -782,7 +783,7 @@ def run_turn(uid, thread, body, listener, request_id=None):
         try:
             # Disable automatic content-bearing tracing; the safe callback exports metadata only.
             with tracing_context(enabled=False):
-                incoming = HumanMessage(content=body.message.strip())
+                incoming = HumanMessage(content=body.message.strip(), id=body.submission_id)
                 if body.regenerate:
                     state = chatbot().get_state(config)
                     history = list(state.values.get("messages", []))
@@ -796,12 +797,24 @@ def run_turn(uid, thread, body, listener, request_id=None):
                 result = chatbot().invoke({"messages":[incoming]},config)
             generation_latency_ms = round(1000*(time.perf_counter()-started), 2)
         except BaseException:
+            if not body.regenerate and 'incoming' in locals() and incoming.id:
+                try:
+                    checkpoint = chatbot().get_state(config)
+                    if any(message.id == incoming.id for message in checkpoint.values.get("messages", [])):
+                        chatbot().update_state(config, {"messages": [RemoveMessage(id=incoming.id)]})
+                except Exception as cleanup_error:
+                    LOG.warning("Failed to remove incomplete user turn (%s)",type(cleanup_error).__name__)
             observer.finish()
             raise
         if result.get("error_status") == "generation_failed":
             failed_answer = result.get("messages", [])[-1] if result.get("messages") else None
+            failed_messages = []
             if isinstance(failed_answer, AIMessage) and failed_answer.id:
-                chatbot().update_state(config, {"messages": [RemoveMessage(id=failed_answer.id)]})
+                failed_messages.append(RemoveMessage(id=failed_answer.id))
+            if not body.regenerate and incoming.id:
+                failed_messages.append(RemoveMessage(id=incoming.id))
+            if failed_messages:
+                chatbot().update_state(config, {"messages": failed_messages})
             observer.finish(result, model=body.model, status="generation_failed")
             raise HTTPException(502, "The model provider could not generate an answer. Please try again.")
         answer = result["messages"][-1]

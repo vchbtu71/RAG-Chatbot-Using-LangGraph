@@ -14,7 +14,7 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 import api
 from langgraph_rag_backend import chatbot
@@ -221,19 +221,20 @@ class WorkspaceApiTests(unittest.TestCase):
         self.assertEqual(response.json()["estimated_cost_usd"],0.00137827)
 
     def test_provider_generation_failure_is_not_returned_as_a_successful_fallback_answer(self):
+        failed_user = HumanMessage(content="Explain this topic", id="retryable-submission")
         failed_answer = AIMessage(content="I couldn't complete that request. Please try again.",id="failed-fallback")
         graph = MagicMock()
-        graph.invoke.return_value = {"messages":[failed_answer],"error_status":"generation_failed",
+        graph.invoke.return_value = {"messages":[failed_user,failed_answer],"error_status":"generation_failed",
                                      "termination_status":"abstained","evidence":[]}
         with patch("api.chatbot", return_value=graph):
             response=self.client.post(self.base+"/messages",headers=self.owner,
-                                      json={"message":"Explain this topic"})
+                                      json={"message":"Explain this topic","submission_id":"retryable-submission"})
         self.assertEqual(response.status_code,502,response.text)
         self.assertNotIn("answer",response.json())
         graph.update_state.assert_called_once()
-        remove=graph.update_state.call_args.args[1]["messages"][0]
-        self.assertEqual(remove.id,"failed-fallback")
-        self.assertEqual(type(remove).__name__,"RemoveMessage")
+        removed=graph.update_state.call_args.args[1]["messages"]
+        self.assertEqual({message.id for message in removed},{"failed-fallback","retryable-submission"})
+        self.assertTrue(all(type(message).__name__=="RemoveMessage" for message in removed))
 
     def test_pdf_upload_rejects_non_pdf_bytes_and_sanitizes_filename(self):
         response = self.client.post(self.base+"/documents",headers=self.owner,
@@ -769,11 +770,46 @@ class WorkspaceApiTests(unittest.TestCase):
         from groq import RateLimitError
         upstream = httpx.Response(429, request=httpx.Request("POST", "https://example.invalid"))
         limited = RateLimitError("private provider detail", response=upstream, body=None)
-        with patch("langgraph_rag_backend._invoke_structured", side_effect=limited) as provider:
-            response = self.client.post(self.base+"/messages", json={"message":"Hello"}, headers=self.owner)
-        self.assertEqual(response.status_code,503)
-        self.assertNotIn("private provider detail",response.text)
-        provider.assert_called_once()
+        class RetryGraph:
+            def __init__(self):
+                self.messages=[]
+                self.attempts=0
+                self.inputs=[]
+
+            def invoke(self,payload,_config):
+                self.inputs.append(payload["messages"][0])
+                incoming=payload["messages"][0]
+                existing=next((index for index,item in enumerate(self.messages) if item.id==incoming.id),None)
+                if existing is None:
+                    self.messages.append(incoming)
+                else:
+                    self.messages[existing]=incoming
+                self.attempts+=1
+                if self.attempts==1:
+                    raise limited
+                return {"messages":[*self.messages,AIMessage(content="Answer",id="answer-after-retry")],
+                        "selected_route":"general","retrieval_status":"not_performed","evidence":[],
+                        "retrieval_counts":{},"grounding_valid":True,"termination_status":"completed"}
+
+            def get_state(self,_config):
+                return SimpleNamespace(values={"messages":list(self.messages)})
+
+            def update_state(self,_config,update):
+                removed={message.id for message in update["messages"]}
+                self.messages=[message for message in self.messages if message.id not in removed]
+
+        graph=RetryGraph()
+        with patch("api.chatbot",return_value=graph):
+            response = self.client.post(self.base+"/messages", json={
+                "message":"Hello","submission_id":"retryable-provider"}, headers=self.owner)
+            self.assertEqual(response.status_code,503)
+            self.assertNotIn("private provider detail",response.text)
+            retry=self.client.post(self.base+"/messages",json={
+                "message":"Hello","submission_id":graph.inputs[0].id},headers=self.owner)
+            self.assertEqual(retry.status_code,200,retry.text)
+        self.assertEqual(graph.attempts,2)
+        self.assertEqual([item.id for item in graph.inputs],[graph.inputs[0].id,graph.inputs[0].id])
+        self.assertEqual(sum(isinstance(item,HumanMessage) for item in graph.messages),1)
 
     def test_unauthenticated_invalid_expired_and_revoked_sessions(self):
         self.assertEqual(self.client.get("/api/threads").status_code,401)
