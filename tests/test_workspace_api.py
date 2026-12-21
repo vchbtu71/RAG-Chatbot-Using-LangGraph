@@ -148,6 +148,17 @@ class WorkspaceApiTests(unittest.TestCase):
         self.assertEqual(self.client.get(file_path,headers=self.owner).status_code,404)
         self.assertEqual(self.client.get(citation_path,headers=self.owner).status_code,404)
 
+    def test_delete_during_indexing_requests_safe_cancellation(self):
+        with db() as conn:
+            conn.execute("INSERT INTO docs(id,thread,filename,status,original,created) "
+                         "VALUES ('busy-doc',?,'busy.pdf','indexing',?,?)",(self.thread,b"fixture",time.time()))
+        response=self.client.delete(self.base+"/documents/busy-doc",headers=self.owner)
+        self.assertEqual(response.status_code,202,response.text)
+        self.assertEqual(response.json(),{"deleted":False,"status":"cancelling"})
+        with db() as conn:
+            status=conn.execute("SELECT status FROM docs WHERE id='busy-doc'").fetchone()["status"]
+        self.assertEqual(status,"cancel_requested")
+
     def test_pdf_upload_rejects_non_pdf_bytes_and_sanitizes_filename(self):
         response = self.client.post(self.base+"/documents",headers=self.owner,
                                     files={"file":("../<report>.pdf",b"not a pdf","application/pdf")})

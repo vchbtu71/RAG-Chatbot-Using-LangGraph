@@ -128,7 +128,6 @@ describe("critical ContextIQ workspace journeys", () => {
       { id: "doc-a", filename: "alpha.pdf", status: "ready", pages: 2, chunks: 3 },
       { id: "doc-b", filename: "beta.pdf", status: "ready", pages: 3, chunks: 4 },
     ] });
-    window.confirm = vi.fn(() => true);
     fireEvent.click(document.querySelector(".chat-documents-menu > summary"));
     const first = screen.getByRole("checkbox", { name: "Use alpha.pdf for retrieval" });
     fireEvent.click(first);
@@ -139,6 +138,19 @@ describe("critical ContextIQ workspace journeys", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(streamAnswerMock).toHaveBeenCalled());
     expect(streamAnswerMock.mock.calls[0][1].document_ids).toEqual(["doc-b"]);
+  });
+
+  it("lets the document cross cancel and remove an indexing document", async () => {
+    await openWorkspace({ documents: [
+      { id: "doc-busy", filename: "busy.pdf", status: "indexing", pages: 1, chunks: 0 },
+    ] });
+    fireEvent.click(document.querySelector(".chat-documents-menu > summary"));
+    const remove = screen.getByRole("button", { name: "Delete busy.pdf" });
+    expect(remove).toBeEnabled();
+    fireEvent.click(remove);
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith(
+      "/threads/thread-test/documents/doc-busy", expect.objectContaining({ method: "DELETE" })
+    ));
   });
 
   it("offers a re-upload action when a failed document has no retained original", async () => {

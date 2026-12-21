@@ -93,8 +93,9 @@ export function DocumentList({ docs, disabled, onDelete, onRetry, onReupload, on
         ? <button disabled={disabled} onClick={() => onReupload(d.id)}>Re-upload</button>
         : <button disabled={disabled} onClick={() => onRetry(d.id)}>Retry</button>)}
       {d.status === "ready" && d.needs_reindex && <button disabled={disabled} onClick={() => onReindex(d.id)}>Reindex</button>}
-      <button disabled={disabled || d.status === "indexing"} aria-label={"Delete "+d.filename}
-        onClick={() => { if (window.confirm("Delete "+d.filename+" from this conversation?")) onDelete(d.id); }}>×</button></div>)}
+      <button disabled={disabled || d.status === "cancel_requested"} aria-label={d.status === "cancel_requested" ? "Cancelling deletion of "+d.filename : "Delete "+d.filename}
+        title={d.status === "cancel_requested" ? "Cancelling document indexing" : "Delete document"}
+        onClick={() => onDelete(d.id)}>×</button></div>)}
   </details>;
 }
 

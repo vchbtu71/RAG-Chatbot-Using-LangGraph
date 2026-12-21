@@ -324,7 +324,7 @@ def history(thread_id: str):
 def erase_document(thread, doc):
     with db() as conn:
         current = conn.execute("""UPDATE docs SET status='deleting' WHERE id=? AND thread=?
-            AND status!='indexing' RETURNING id""",(doc["id"],thread)).fetchone()
+            AND status NOT IN ('indexing','cancel_requested') RETURNING id""",(doc["id"],thread)).fetchone()
     if not current:
         raise HTTPException(409,"Wait for indexing to finish.")
     try:
@@ -581,6 +581,34 @@ def delete_document(thread_id: str, doc_id: str):
         doc = next((d for d in doc_list(thread_id) if d["id"]==doc_id),None)
         if not doc:
             raise HTTPException(404,"Document not found.")
+        status = doc["status"]
+        if status == "indexing":
+            with db() as conn:
+                requested = conn.execute("UPDATE docs SET status='cancel_requested' WHERE id=? AND thread=? AND status='indexing'",
+                                         (doc_id,thread_id)).rowcount
+            if requested:
+                return JSONResponse(status_code=202,content={"deleted":False,"status":"cancelling"})
+            status = next((d["status"] for d in doc_list(thread_id) if d["id"]==doc_id),None)
+        if status == "cancel_requested":
+            return JSONResponse(status_code=202,content={"deleted":False,"status":"cancelling"})
+        if status == "queued":
+            # Claim queued deletion before the background task can transition it
+            # to indexing. If the worker already claimed it, request cancellation.
+            with db() as conn:
+                claimed = conn.execute("UPDATE docs SET status='deleting' WHERE id=? AND thread=? AND status='queued'",
+                                       (doc_id,thread_id)).rowcount
+            if not claimed:
+                current = next((d["status"] for d in doc_list(thread_id) if d["id"]==doc_id),None)
+                if current == "indexing":
+                    with db() as conn:
+                        requested = conn.execute("UPDATE docs SET status='cancel_requested' WHERE id=? AND thread=? AND status='indexing'",
+                                                 (doc_id,thread_id)).rowcount
+                    if requested:
+                        return JSONResponse(status_code=202,content={"deleted":False,"status":"cancelling"})
+                elif current == "cancel_requested":
+                    return JSONResponse(status_code=202,content={"deleted":False,"status":"cancelling"})
+                else:
+                    raise HTTPException(409,"Document state changed. Try deleting it again.")
         erase_document(thread_id,doc)
     return {"deleted":True}
 

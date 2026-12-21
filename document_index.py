@@ -396,6 +396,15 @@ def index_document(doc_id):
         return
     thread, filename, data, started = (row[name] for name in ("thread","filename","original","created"))
     user_id = None
+    class IndexCancelled(Exception):
+        pass
+
+    def ensure_active():
+        with db() as conn:
+            active = conn.execute("SELECT status FROM docs WHERE id=?",(doc_id,)).fetchone()
+        if not active or active["status"] != "indexing":
+            raise IndexCancelled()
+
     try:
         user_id = thread_owner(thread)
         if not user_id:
@@ -414,6 +423,7 @@ def index_document(doc_id):
 
         def upsert_batch(items, offset):
             nonlocal embed_ms, qdrant_ms, batch_count
+            ensure_active()
             batch_count += 1
             embedding_started = time.perf_counter()
             embeddings = embed_passages([chunk.page_content for _, chunk in items])
@@ -434,12 +444,14 @@ def index_document(doc_id):
             upsert_started = time.perf_counter()
             client.upsert(COLLECTION, points, wait=True)
             qdrant_ms += (time.perf_counter()-upsert_started)*1000
+            ensure_active()
             with db() as conn:
                 conn.executemany("INSERT INTO passages(body,doc,thread,page) VALUES (?,?,?,?)",
                                  [(chunk.page_content,doc_id,thread,page) for page,chunk in items])
 
         parse_started = time.perf_counter()
         for total_pages, body in enumerate(parse(data, filename), 1):
+            ensure_active()
             parse_ms = (time.perf_counter()-parse_started)*1000
             page_document = Document(page_content=body, metadata={"page":total_pages,
                                       "section":page_sections.get(total_pages)})
@@ -456,15 +468,20 @@ def index_document(doc_id):
         if not total_chunks:
             raise ValueError("No readable text was found.")
         with db() as conn:
-            conn.execute("""UPDATE docs SET status='ready',pages=?,chunks=?,vector_version=?,embedding_model=?
+            completed = conn.execute("""UPDATE docs SET status='ready',pages=?,chunks=?,vector_version=?,embedding_model=?
                 WHERE id=? AND status='indexing' AND created=?""",
-                (total_pages,total_chunks,VECTOR_VERSION,DENSE,doc_id,started))
+                (total_pages,total_chunks,VECTOR_VERSION,DENSE,doc_id,started)).rowcount
+        if not completed:
+            raise IndexCancelled()
         from observability import operational
         operational("document_ingestion", duration_ms=round((time.perf_counter()-ingestion_started)*1000),
                     parse_ms=round(parse_ms), embedding_ms=round(embed_ms), qdrant_ms=round(qdrant_ms),
                     chunk_count=total_chunks, embedding_batches=batch_count)
     except Exception as exc:
-        LOG.warning("Document indexing failed (%s)", type(exc).__name__)
+        if isinstance(exc, IndexCancelled):
+            LOG.info("Document indexing cancelled")
+        else:
+            LOG.warning("Document indexing failed (%s)", type(exc).__name__)
         if user_id:
             try:
                 remove_vectors(user_id, thread, doc_id)
@@ -472,8 +489,11 @@ def index_document(doc_id):
                 LOG.warning("Partial vector cleanup failed (%s)", type(cleanup_exc).__name__)
         with db() as conn:
             conn.execute("DELETE FROM passages WHERE doc=?", (doc_id,))
-            conn.execute("UPDATE docs SET status='failed',error=? WHERE id=? AND status='indexing' AND created=?",
-                         (str(exc)[:240] if isinstance(exc, ValueError) else "Indexing failed. Check the worker, model cache and vector database.",doc_id,started))
+            if isinstance(exc, IndexCancelled):
+                conn.execute("DELETE FROM docs WHERE id=? AND status='cancel_requested'",(doc_id,))
+            else:
+                conn.execute("UPDATE docs SET status='failed',error=? WHERE id=? AND status='indexing' AND created=?",
+                             (str(exc)[:240] if isinstance(exc, ValueError) else "Indexing failed. Check the worker, model cache and vector database.",doc_id,started))
     finally:
         release_dense_model()
 
