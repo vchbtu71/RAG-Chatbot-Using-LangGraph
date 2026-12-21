@@ -10,6 +10,7 @@ export function GroundingStatus({ verified, sourceCount = 0 }) {
 }
 
 export function Sources({ sources, threadId, answerId, onError }) {
+  const hasSources = Array.isArray(sources) && sources.length > 0;
   const [preview, setPreview] = useState(null);
   const [previewError, setPreviewError] = useState("");
   const [sourceState, setSourceState] = useState({});
@@ -32,18 +33,20 @@ export function Sources({ sources, threadId, answerId, onError }) {
     }
   }
   return <div className="answer-tools">
-    {!!sources?.length && <div className="source-citation-card" aria-label="Answer sources">
-      <div className="source-citation-heading"><strong>Sources</strong><nav aria-label="Jump to cited source">{sources.map((source, i) => {
+    <div className="source-citation-card" aria-label="Answer sources">
+      <div className="source-citation-heading"><strong>Sources</strong>{hasSources && <nav aria-label="Jump to cited source">{sources.map((source, i) => {
         const citationId = Number(source.metadata?.citation_id || i + 1);
         return <a key={source.metadata?.chunk_id || citationId} href={"#source-"+answerId+"-"+citationId} aria-label={"Open source "+citationId}>[{citationId}]</a>;
-      })}</nav></div>
-      {sources.map((source, i) => {
+      })}</nav>}</div>
+      {!hasSources && <p className="source-empty">No document sources used for this response.</p>}
+      {(sources || []).map((source, i) => {
       const m = source.metadata;
       const citationId = Number(m.citation_id || i + 1);
       const excerptState = sourceState[citationId];
       const externalUrl = /^https?:\/\//i.test(m.source_url || "") ? m.source_url : "";
-      const filename = m.source_file || m.filename || "Document source";
-      const location = externalUrl ? "Web source" : `${/\.xlsx$/i.test(filename) ? "Sheet" : "Page"} ${m.page_number || m.page || 1}`;
+      const filename = m.source_file || m.source_filename || m.filename || "Document source";
+      const page = m.page_number ?? m.page;
+      const location = externalUrl ? "Web source" : page != null ? `${/\.xlsx$/i.test(filename) ? "Sheet" : "Page"} ${page}` : "Page unavailable";
       return <details className="source-citation-row" key={m.chunk_id || m.document_id || i} id={"source-"+answerId+"-"+citationId}>
         <summary><span>{filename} · {location}</span><span aria-hidden="true">⌄</span></summary>
         {m.section && <small className="source-section">{m.section}</small>}
@@ -52,10 +55,10 @@ export function Sources({ sources, threadId, answerId, onError }) {
         {m.document_id && !externalUrl && <button onClick={() => verifyExcerpt(citationId)}>Verify saved excerpt</button>}
         {excerptState?.error && <small role="status">Original source is unavailable; showing the saved answer excerpt.</small>}
         {excerptState?.available === false && <small role="status">This document is no longer indexed; the saved excerpt is retained.</small>}
-        {m.document_id && !externalUrl && /\.pdf$/i.test(m.source_file || "") &&
-          <button onClick={() => view(m)}>Open PDF at page {m.page_number || m.page}</button>}
+        {m.document_id && !externalUrl && /\.pdf$/i.test(filename) && page != null &&
+          <button onClick={() => view(m)}>Open PDF at page {page}</button>}
       </details>;
-    })}</div>}
+    })}</div>
     {previewError && <p role="status">{previewError}</p>}
     {preview && <div><button onClick={() => setPreview(null)}>Close PDF</button>
       <iframe title={"Source PDF at page "+preview.page} src={preview.url} className="pdf-preview" />

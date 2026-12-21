@@ -118,10 +118,25 @@ describe("critical ContextIQ workspace journeys", () => {
 
   it("copies an assistant response using the clipboard", async () => {
     await openWorkspace({ messages: [{ role: "assistant", content: "A grounded answer.", answer_id: "answer-1", sources: [], grounding_valid: true }] });
+    expect(screen.getByLabelText("Answer sources")).toHaveTextContent("No document sources used for this response.");
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     fireEvent.click(screen.getByRole("button", { name: "Copy answer" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("A grounded answer."));
+  });
+
+  it("shows each answer's actual source filename, page, and excerpt", async () => {
+    await openWorkspace({ messages: [{
+      role: "assistant", content: "The image lists these topics [1].", answer_id: "answer-source",
+      grounding_valid: true,
+      sources: [{ content: "OOPS, Operating System, DBMS + SQL", metadata: {
+        citation_id: 1, document_id: "doc-image", source_filename: "Screenshot.png", page_number: 1,
+        chunk_id: "chunk-image",
+      } }],
+    }] });
+    expect(screen.getByRole("link", { name: "Open source 1" })).toBeInTheDocument();
+    expect(screen.getByText("Screenshot.png · Page 1")).toBeInTheDocument();
+    expect(screen.getByText("OOPS, Operating System, DBMS + SQL")).toBeInTheDocument();
   });
 
   it("regenerates the latest response without duplicating its user message", async () => {

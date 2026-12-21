@@ -38,6 +38,7 @@
 .source-citation-heading nav { display: flex; gap: 5px; }
 .source-citation-heading a { color: var(--theme-accent); text-decoration: none; }
 .source-citation-heading a:hover { text-decoration: underline; }
+.source-empty { margin: 0; color: var(--text-dim); font-size: 12px; }
 .source-citation-row { padding: 7px 0 0; border-top: 1px solid var(--theme-line); }
 .source-citation-row + .source-citation-row { margin-top: 6px; }
 .source-citation-row summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--text-soft); font-size: 11px; cursor: pointer; list-style: none; }
