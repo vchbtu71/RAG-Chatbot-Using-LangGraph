@@ -273,11 +273,20 @@ function WorkspaceApp() {
   }
 
   async function deleteDoc(id) {
+    const removing = docs.find(doc => doc.id === id);
+    if (!removing) return;
+    const wasSelected = selectedDocIds == null || selectedDocIds.includes(id);
+    // Hide the row immediately; an indexing cancellation is acknowledged with
+    // HTTP 202 and may take the worker a moment to finish vector cleanup.
+    setDocs(list => list.filter(doc => doc.id !== id));
+    setSelectedDocIds(current => current?.filter(selected => selected !== id) ?? null);
     try {
       await api("/threads/"+threadId+"/documents/"+id,{method:"DELETE"});
-      setDocs(list => list.filter(d=>d.id!==id));
-      setSelectedDocIds(current => current?.filter(selected => selected !== id) ?? null);
-    } catch(e) {setError(e.message);}
+    } catch(e) {
+      setDocs(list => list.some(doc => doc.id === id) ? list : [...list, removing]);
+      if (wasSelected) setSelectedDocIds(current => current == null ? current : [...new Set([...current,id])]);
+      setError(e.message);
+    }
   }
 
   async function retryDoc(id) {

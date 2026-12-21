@@ -144,6 +144,13 @@ describe("critical ContextIQ workspace journeys", () => {
     await openWorkspace({ documents: [
       { id: "doc-busy", filename: "busy.pdf", status: "indexing", pages: 1, chunks: 0 },
     ] });
+    // The API acknowledges cancellation before the indexing worker removes the row.
+    apiMock.mockImplementation(async (path, options = {}) => {
+      if (path === "/threads/thread-test/documents/doc-busy" && options.method === "DELETE") {
+        return { deleted: false, status: "cancelling" };
+      }
+      throw new Error(`Unexpected mocked API call: ${path} ${options.method || "GET"}`);
+    });
     fireEvent.click(document.querySelector(".chat-documents-menu > summary"));
     const remove = screen.getByRole("button", { name: "Delete busy.pdf" });
     expect(remove).toBeEnabled();
@@ -151,6 +158,7 @@ describe("critical ContextIQ workspace journeys", () => {
     await waitFor(() => expect(apiMock).toHaveBeenCalledWith(
       "/threads/thread-test/documents/doc-busy", expect.objectContaining({ method: "DELETE" })
     ));
+    await waitFor(() => expect(screen.queryByText("busy.pdf")).not.toBeInTheDocument());
   });
 
   it("offers a re-upload action when a failed document has no retained original", async () => {
