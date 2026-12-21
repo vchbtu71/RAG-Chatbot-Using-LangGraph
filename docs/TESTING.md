@@ -56,7 +56,7 @@ Reliability-fix regression verification (historical): the backend had 156 passed
 - Real RAGAS with an independently PDF-derived trusted reference: Faithfulness 1.00, Answer Relevancy 0.80 and Context Recall 1.00 completed; Context Precision and Answer Correctness were rate-limited. Result: 3/5 metrics scored. Both runs appear independently in evaluation history. These are single-answer diagnostics, not benchmark data.
 - The UI exposed ?Evaluation temporarily rate limited. Retry later.? Provider response headers and live backend log details containing the HTTP status and `Retry-After` value were unavailable, so request-based versus token-based quota is unverified. No further provider retries were made.
 - Local `.env` does not configure `REDIS_URL` or `DATABASE_URL`. Live Redis cache hit/invalidation/outage, Celery worker/duplicate-task/restart and PostgreSQL restart persistence checks were therefore not run. The default suite's mocks do not establish live-service properties. Render defines an API web service but no Celery worker.
-- The running backend's loaded source revision could not be independently attested. Hosted deployment status and hosted smoke tests remain unverified in this session.
+- Deployment follow-up: Vercel production dashboard showed Ready on commit `05767bd`; the public Vercel URL returned HTTP 200. Render was manually deployed from `05767bd`; public `/api/health` and `/api/ready` returned HTTP 200, with readiness reporting database and Qdrant ready. The authenticated hosted PDF upload, retrieval, citations and evaluation journey was not run, so full hosted acceptance remains pending.
 
 ## Earlier final-acceptance verification (December 21, 2026)
 
