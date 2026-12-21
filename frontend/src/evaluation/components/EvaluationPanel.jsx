@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, X } from "lucide-react";
-import { getAnswerHistory, getAnswerSnapshot, getEvaluation, startEvaluation } from "../evaluationApi.js";
+import { Activity, ArrowDownToLine, ArrowUpFromLine, Clock3, DollarSign, ShieldCheck, Sigma, X } from "lucide-react";
+import { getAnswerAnalytics, getAnswerHistory, getAnswerSnapshot, getEvaluation, startEvaluation } from "../evaluationApi.js";
 import EvaluationRunHistory from "./EvaluationRunHistory.jsx";
 import MetricCard from "./MetricCard.jsx";
 import RetrievedContextList from "./RetrievedContextList.jsx";
@@ -14,10 +14,53 @@ function statusLabel(status) {
   return status ? status[0].toUpperCase() + status.slice(1) : "Not started";
 }
 
+const tokenFormat = new Intl.NumberFormat("en-US");
+const groundingLabels = {
+  verified: "Verified",
+  insufficient_evidence: "Insufficient Evidence",
+  failed: "Failed",
+  not_applicable: "Not Applicable",
+  not_available: "Not Available",
+};
+
+export function ResponseAnalytics({ data, error, answerId }) {
+  const unavailable = "Not available";
+  const partial = data?.token_usage_status === "partial";
+  const seconds = data?.response_time_seconds;
+  const cost = Number(data?.estimated_cost_usd);
+  const costText = Number.isFinite(cost) && data?.estimated_cost_usd != null
+    ? `$${cost === 0 ? "0.00" : Number(cost.toFixed(12)) === 0 ? cost.toExponential(3) : cost.toFixed(12).replace(/0+$/, "").replace(/\.$/, "")}`
+    : unavailable;
+  const tokenText = (value) => Number.isInteger(value)
+    ? `${tokenFormat.format(value)}${partial ? " · partial" : ""}` : unavailable;
+  const grounding = groundingLabels[data?.grounding_status] || "Not Available";
+  const cards = [
+    { label: "Response Time (seconds)", value: Number.isFinite(seconds) ? seconds.toFixed(2) : unavailable, Icon: Clock3 },
+    { label: "Input Tokens", value: tokenText(data?.input_tokens), Icon: ArrowDownToLine },
+    { label: "Output Tokens", value: tokenText(data?.output_tokens), Icon: ArrowUpFromLine },
+    { label: "Total Tokens", value: tokenText(data?.total_tokens), Icon: Sigma },
+    { label: "Estimated API Cost (USD)", value: costText, Icon: DollarSign },
+    { label: "Grounding Status", value: grounding, Icon: ShieldCheck, grounding: data?.grounding_status || "not_available" },
+  ];
+  return <section className="evaluation-section response-analytics" aria-label="Response analytics">
+    <div className="evaluation-section-heading"><div><h3>Response analytics</h3><small>Selected answer · {(answerId || data?.answer_id)?.slice(0, 8) || "metrics unavailable"}</small></div></div>
+    {error && <p className="response-analytics-note" role="status">Analytics could not be loaded. Saved values are unavailable.</p>}
+    {partial && <p className="response-analytics-note" role="status">Token usage is partial because one or more provider calls did not report complete usage.</p>}
+    <div className="response-analytics-grid">
+      {cards.map(({ label, value, Icon, grounding: state }) => <article className="response-analytics-card" key={label}>
+        <div className="response-analytics-card-heading"><Icon size={14} aria-hidden="true"/><span>{label}</span></div>
+        <strong className={state ? `response-grounding grounding-${state}` : ""}>{value}</strong>
+      </article>)}
+    </div>
+  </section>;
+}
+
 export default function EvaluationPanel({ answer, conversationId, onClose }) {
   const [runs, setRuns] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [snapshot, setSnapshot] = useState(null);
+  const [responseAnalytics, setResponseAnalytics] = useState(null);
+  const [responseAnalyticsError, setResponseAnalyticsError] = useState("");
   const [loading, setLoading] = useState(true);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
@@ -56,6 +99,15 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
     setRuns([]);
     setSelectedId(null);
     setSnapshot(null);
+    setResponseAnalytics(null);
+    setResponseAnalyticsError("");
+    getAnswerAnalytics(conversationId, answer.answer_id, controller.signal)
+      .then((analytics) => {
+        if (!controller.signal.aborted) setResponseAnalytics(analytics);
+      })
+      .catch((reason) => {
+        if (!controller.signal.aborted && reason.name !== "AbortError") setResponseAnalyticsError(reason.message);
+      });
     Promise.all([
       refreshHistory(controller.signal),
       getAnswerSnapshot(answer.answer_id, conversationId, controller.signal),
@@ -122,12 +174,14 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
       </header>
       <nav className="evaluation-tabs" aria-label="Evaluation views">
         <button type="button" className={view === "answer" ? "active" : ""} onClick={() => setView("answer")}>Answer metrics</button>
+        <button type="button" className={view === "workspace" ? "active" : ""} onClick={() => setView("workspace")}>Workspace analytics</button>
         <button type="button" className={view === "benchmark" ? "active" : ""} onClick={() => setView("benchmark")}>Benchmark</button>
       </nav>
       <div className="evaluation-panel-scroll">
         {error && <div className="evaluation-error" role="alert">{error}</div>}
-        {view === "benchmark" ? <BenchmarkDashboard /> : loading ? <div className="evaluation-loading"><span className="spin"><Activity size={18} /></span>Loading saved evaluation data…</div> : (
+        {view === "benchmark" ? <BenchmarkDashboard /> : view === "workspace" ? <Analytics /> : loading ? <div className="evaluation-loading"><span className="spin"><Activity size={18} /></span>Loading saved evaluation data…</div> : (
           <>
+            <ResponseAnalytics data={responseAnalytics} error={responseAnalyticsError} answerId={answer.answer_id} />
             <section className="evaluation-summary">
               <div><span className={`evaluation-status status-${activeRun?.status || "pending"}`}>{statusLabel(activeRun?.status)}</span><small>{activeRun ? new Date(activeRun.updated_at || activeRun.created_at).toLocaleString() : "No evaluation run selected"}</small></div>
               <strong>{typeof activeRun?.overall_score === "number" ? `${(activeRun.overall_score * 100).toFixed(0)}%` : "—"}</strong>
@@ -166,7 +220,6 @@ export default function EvaluationPanel({ answer, conversationId, onClose }) {
               retrievalStatus={snapshot?.retrieval_status || answer.retrieval_status}
               retrievalCounts={snapshot?.retrieval_counts || answer.retrieval_counts || {}}
               retrievedChunkCount={snapshot?.retrieved_chunk_count ?? answer.retrieved_chunk_count} />
-            <Analytics />
           </>
         )}
       </div>

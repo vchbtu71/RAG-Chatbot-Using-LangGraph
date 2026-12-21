@@ -159,6 +159,47 @@ class WorkspaceApiTests(unittest.TestCase):
             status=conn.execute("SELECT status FROM docs WHERE id='busy-doc'").fetchone()["status"]
         self.assertEqual(status,"cancel_requested")
 
+    def test_response_analytics_are_scoped_to_the_selected_answer(self):
+        for answer_id,route,status,latency,inputs,outputs,cost in (
+            ("analytics-grounded","documents","verified",1234.5,210,55,0.00012345),
+            ("analytics-general","general","not_applicable",2500.0,90,32,None),
+            ("analytics-partial","general","not_applicable",None,12,None,None),
+        ):
+            api.evaluations.save_answer_snapshot(answer_id=answer_id,conversation_id=self.thread,
+                question="Question",answer="Answer",contexts=[],grounding_valid=route == "documents",
+                grounding_status=status,selected_route=route,retrieval_status="not_performed")
+            with db() as conn:
+                conn.execute("INSERT INTO usage(answer,thread,model,latency,inputs,outputs,cost,retrieved) "
+                             "VALUES (?,?,?,?,?,?,?,0)",
+                             (answer_id,self.thread,"test-model",latency,inputs,outputs,cost))
+        api.evaluations.save_answer_snapshot(answer_id="analytics-old",conversation_id=self.thread,
+            question="Old question",answer="Old response",contexts=[])
+
+        grounded=self.client.get(self.base+"/answers/analytics-grounded/analytics",headers=self.owner)
+        general=self.client.get(self.base+"/answers/analytics-general/analytics",headers=self.owner)
+        partial=self.client.get(self.base+"/answers/analytics-partial/analytics",headers=self.owner).json()
+        old=self.client.get(self.base+"/answers/analytics-old/analytics",headers=self.owner).json()
+        self.assertEqual(grounded.status_code,200,grounded.text)
+        self.assertEqual(general.status_code,200,general.text)
+        self.assertEqual(grounded.json(),{"answer_id":"analytics-grounded","response_time_seconds":1.2345,
+            "input_tokens":210,"output_tokens":55,"total_tokens":265,"token_usage_status":"complete",
+            "estimated_cost_usd":0.00012345,"grounding_status":"verified"})
+        self.assertEqual(general.json()["answer_id"],"analytics-general")
+        self.assertEqual(general.json()["response_time_seconds"],2.5)
+        self.assertEqual(general.json()["total_tokens"],122)
+        self.assertEqual(general.json()["estimated_cost_usd"],None)
+        self.assertEqual(general.json()["grounding_status"],"not_applicable")
+        self.assertEqual(partial["token_usage_status"],"partial")
+        self.assertEqual(partial["input_tokens"],12)
+        self.assertEqual(partial["total_tokens"],12)
+        self.assertIsNone(partial["estimated_cost_usd"])
+        self.assertEqual(old,{"answer_id":"analytics-old","response_time_seconds":None,
+            "input_tokens":None,"output_tokens":None,"total_tokens":None,
+            "token_usage_status":"unavailable","estimated_cost_usd":None,
+            "grounding_status":"not_available"})
+        self.assertEqual(self.client.get(self.base+"/answers/analytics-grounded/analytics",
+                                         headers=self.visitor).status_code,404)
+
     def test_pdf_upload_rejects_non_pdf_bytes_and_sanitizes_filename(self):
         response = self.client.post(self.base+"/documents",headers=self.owner,
                                     files={"file":("../<report>.pdf",b"not a pdf","application/pdf")})
@@ -465,6 +506,7 @@ class WorkspaceApiTests(unittest.TestCase):
                 general=self.client.post(self.base+"/messages",headers=self.owner,json={
                     "message":"What is the capital of France?"}).json()
                 self.assertEqual(general["selected_route"],"general")
+                self.assertEqual(general["grounding_status"],"not_applicable")
                 self.assertEqual(general["retrieval_status"],"not_performed")
                 self.assertEqual(general["retrieved_chunk_count"],0)
                 self.assertEqual(general["retrieval_counts"],{})
@@ -473,6 +515,7 @@ class WorkspaceApiTests(unittest.TestCase):
                     "message":"Give unanswerable moon geology facts from my selected document.",
                     "document_ids":[uploaded[0]]}).json()
                 self.assertEqual(insufficient["retrieval_status"],"insufficient_evidence")
+                self.assertEqual(insufficient["grounding_status"],"insufficient_evidence")
                 self.assertGreater(insufficient["retrieved_chunk_count"],0)
                 self.assertFalse(insufficient["grounding_valid"])
 

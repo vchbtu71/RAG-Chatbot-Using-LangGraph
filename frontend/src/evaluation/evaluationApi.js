@@ -29,6 +29,11 @@ export function getAnswerSnapshot(answerId, conversationId, signal) {
   return request(`/answer/${encodeURIComponent(answerId)}/snapshot?${query}`, { signal });
 }
 
+export function getAnswerAnalytics(conversationId, answerId, signal) {
+  const path = `/threads/${encodeURIComponent(conversationId)}/answers/${encodeURIComponent(answerId)}/analytics`;
+  return authenticatedRequest(path, { signal }).then((response) => response.json());
+}
+
 export function getLatestBenchmark(signal) {
   return authenticatedRequest("/evaluation/benchmarks/latest", { signal }).then((response) => response.json());
 }

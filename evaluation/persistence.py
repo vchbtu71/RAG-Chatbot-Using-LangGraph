@@ -77,6 +77,7 @@ def initialize_evaluation_store() -> None:
                 answer TEXT NOT NULL,
                 contexts_json TEXT NOT NULL,
                 grounding_valid INTEGER,
+                grounding_status TEXT,
                 selected_route TEXT,
                 retrieval_status TEXT,
                 retrieval_counts_json TEXT NOT NULL DEFAULT '{}',
@@ -112,6 +113,8 @@ def initialize_evaluation_store() -> None:
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(answer_snapshots)")}
         if "grounding_valid" not in columns:
             connection.execute("ALTER TABLE answer_snapshots ADD COLUMN grounding_valid INTEGER")
+        if "grounding_status" not in columns:
+            connection.execute("ALTER TABLE answer_snapshots ADD COLUMN grounding_status TEXT")
         if "selected_route" not in columns:
             connection.execute("ALTER TABLE answer_snapshots ADD COLUMN selected_route TEXT")
         if "retrieval_status" not in columns:
@@ -137,6 +140,7 @@ def save_answer_snapshot(
     answer: str,
     contexts: list[RetrievedContext],
     grounding_valid: bool | None = None,
+    grounding_status: str | None = None,
     selected_route: str | None = None,
     retrieval_status: str | None = None,
     retrieval_counts: dict[str, int] | None = None,
@@ -150,6 +154,7 @@ def save_answer_snapshot(
         answer=answer,
         contexts=contexts,
         grounding_valid=grounding_valid,
+        grounding_status=grounding_status,
         selected_route=selected_route,
         retrieval_status=retrieval_status,
         retrieval_counts=retrieval_counts or {},
@@ -159,9 +164,9 @@ def save_answer_snapshot(
     with _connection(write=True) as connection:
         connection.execute(
             """INSERT INTO answer_snapshots
-               (answer_id, conversation_id, question, answer, contexts_json, grounding_valid,
+               (answer_id, conversation_id, question, answer, contexts_json, grounding_valid, grounding_status,
                 selected_route, retrieval_status, retrieval_counts_json, retrieved_chunk_count, captured_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 snapshot.answer_id,
                 snapshot.conversation_id,
@@ -169,6 +174,7 @@ def save_answer_snapshot(
                 snapshot.answer,
                 json.dumps([context.model_dump(mode="json") for context in contexts]),
                 None if grounding_valid is None else int(grounding_valid),
+                grounding_status,
                 selected_route,
                 retrieval_status,
                 json.dumps(retrieval_counts or {}),
@@ -187,6 +193,7 @@ def _snapshot_from_row(row: sqlite3.Row) -> AnswerSnapshot:
         answer=row["answer"],
         contexts=[RetrievedContext.model_validate(item) for item in json.loads(row["contexts_json"])],
         grounding_valid=(None if row["grounding_valid"] is None else bool(row["grounding_valid"])),
+        grounding_status=row["grounding_status"],
         selected_route=row["selected_route"],
         retrieval_status=row["retrieval_status"],
         retrieval_counts=json.loads(row["retrieval_counts_json"] or "{}"),

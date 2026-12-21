@@ -5,6 +5,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -312,6 +313,7 @@ def history(thread_id: str):
             messages.append({"role":"assistant","content":snap.answer if snap else item.text,"answer_id":item.id,
                              "sources":snap.contexts if snap else [],
                              "grounding_valid":snap.grounding_valid if snap else None,
+                             "grounding_status":snap.grounding_status if snap else None,
                              "selected_route":snap.selected_route if snap else None,
                              "retrieval_status":snap.retrieval_status if snap else None,
                              "retrieval_counts":snap.retrieval_counts if snap else {},
@@ -575,6 +577,38 @@ def source_excerpt(thread_id: str, answer_id: str, citation_id: int):
     raise HTTPException(404,"Cited source unavailable.")
 
 
+@private.get("/answers/{answer_id}/analytics")
+def answer_analytics(thread_id: str, answer_id: str):
+    snapshot = evaluations.get_answer_snapshot(answer_id, thread_id)
+    if snapshot is None:
+        raise HTTPException(404,"Answer not found for this conversation.")
+    records = rows("SELECT latency,inputs,outputs,cost FROM usage WHERE answer=? AND thread=?",
+                   (answer_id,thread_id))
+    record = records[0] if records else {}
+    inputs, outputs = record.get("inputs"), record.get("outputs")
+    if inputs is not None and outputs is not None:
+        token_status = "complete"
+    elif inputs is not None or outputs is not None:
+        token_status = "partial"
+    else:
+        token_status = "unavailable"
+    total = (inputs or 0)+(outputs or 0) if token_status != "unavailable" else None
+    grounding = snapshot.grounding_status
+    if grounding is None and snapshot.selected_route == "general":
+        grounding = "not_applicable"
+    elif grounding is None and snapshot.grounding_valid is True:
+        grounding = "verified"
+    elif grounding is None and snapshot.grounding_valid is False:
+        grounding = ("insufficient_evidence" if snapshot.retrieval_status == "insufficient_evidence"
+                     else "failed")
+    return {"answer_id":answer_id,
+            "response_time_seconds":record.get("latency")/1000 if record.get("latency") is not None else None,
+            "input_tokens":inputs,"output_tokens":outputs,"total_tokens":total,
+            "token_usage_status":token_status,
+            "estimated_cost_usd":record.get("cost"),
+            "grounding_status":grounding or "not_available"}
+
+
 @private.delete("/documents/{doc_id}")
 def delete_document(thread_id: str, doc_id: str):
     with thread_lease(thread_id):
@@ -648,6 +682,7 @@ def run_turn(uid, thread, body, listener, request_id=None):
                         chatbot().update_state(config,{"messages":[RemoveMessage(id=latest_assistant.id)]})
                     incoming = HumanMessage(content=body.message.strip(),id=previous_user.id)
                 result = chatbot().invoke({"messages":[incoming]},config)
+            generation_latency_ms = round(1000*(time.perf_counter()-started), 2)
         except BaseException:
             observer.finish()
             raise
@@ -661,34 +696,79 @@ def run_turn(uid, thread, body, listener, request_id=None):
         retrieval_counts=result.get("retrieval_counts")
         if not isinstance(retrieval_counts,dict):
             retrieval_counts={"retrieved":len(contexts)}
+        termination_status=result.get("termination_status")
+        if selected_route == "general":
+            grounding_status = "not_applicable"
+        elif termination_status == "tool_failed":
+            grounding_status = "failed"
+        elif grounding_valid is True:
+            grounding_status = "verified"
+        elif termination_status == "abstained" and retrieval_status == "insufficient_evidence":
+            grounding_status = "insufficient_evidence"
+        elif grounding_valid is False:
+            grounding_status = "failed"
+        else:
+            grounding_status = "not_available"
         evaluations.save_answer_snapshot(answer_id=answer.id,conversation_id=thread,question=body.message,
                                          answer=answer.text,contexts=contexts,grounding_valid=grounding_valid,
+                                         grounding_status=grounding_status,
                                          selected_route=selected_route,retrieval_status=retrieval_status,
                                          retrieval_counts=retrieval_counts)
-        latency = round(1000*(time.perf_counter()-started))
-        counts = list(meter.usage_metadata.values())
-        inp = sum(m["input_tokens"] for m in counts) if counts else None
-        out = sum(m["output_tokens"] for m in counts) if counts else None
-        rates = model_prices().get(body.model)
-        cost = (inp*rates[0]+out*rates[1])/1e6 if rates and counts else None
+        usage_summary = calculate_answer_usage(meter.usage_metadata, body.model, model_prices())
+        inp, out, cost = (usage_summary["input_tokens"], usage_summary["output_tokens"],
+                          usage_summary["cost_usd"])
         observer.finish(result, model=body.model, input_tokens=inp, output_tokens=out, cost_usd=cost)
         evaluations.save_generation_trace(answer.id, thread, observer.run_id)
         with db() as conn:
             conn.execute("""INSERT INTO usage(answer,thread,model,latency,inputs,outputs,cost,retrieved)
-                         VALUES (?,?,?,?,?,?,?,?)""",(answer.id,thread,body.model,latency,inp,out,cost,len(contexts)))
+                         VALUES (?,?,?,?,?,?,?,?)""",(answer.id,thread,body.model,generation_latency_ms,inp,out,cost,len(contexts)))
             conn.execute("UPDATE threads SET title=? WHERE id=? AND title='New chat'",(body.message.strip()[:48],thread))
         return {"answer":answer.text,"answer_id":answer.id,"sources":[c.model_dump() for c in contexts],
-                "grounding_valid":grounding_valid,
+                "grounding_valid":grounding_valid,"grounding_status":grounding_status,
                 "selected_route":selected_route,"retrieval_status":retrieval_status,
                 "retrieval_counts":retrieval_counts,"retrieved_chunk_count":len(contexts),
-                "evaluation_available":bool(contexts),"latency_ms":latency,"input_tokens":inp,
-                "output_tokens":out,"cost_usd":cost,"node_trace":trace,"generation_trace_id":observer.run_id}
+                "evaluation_available":bool(contexts),"latency_ms":generation_latency_ms,"input_tokens":inp,
+                "output_tokens":out,"token_usage_status":usage_summary["token_usage_status"],
+                "cost_usd":cost,"node_trace":trace,"generation_trace_id":observer.run_id}
+
+
+def calculate_answer_usage(usage_metadata, requested_model, rates_by_model):
+    """Aggregate provider-reported tokens and priced usage for one graph execution."""
+    usage_items = [(str(name), data) for name, data in usage_metadata.items() if isinstance(data,dict)]
+    def token_total(field):
+        available = [data.get(field) for _,data in usage_items
+                     if isinstance(data.get(field), int) and not isinstance(data.get(field),bool)
+                     and data.get(field) >= 0]
+        complete = bool(usage_items) and len(available) == len(usage_items)
+        return (sum(available) if available else None), complete
+    inputs, input_complete = token_total("input_tokens")
+    outputs, output_complete = token_total("output_tokens")
+    complete = input_complete and output_complete
+    status = "complete" if complete else "partial" if inputs is not None or outputs is not None else "unavailable"
+    cost = None
+    if complete:
+        model_costs = []
+        for name,data in usage_items:
+            rates = rates_by_model.get(name)
+            if rates is None and len(usage_items) == 1:
+                rates = rates_by_model.get(requested_model)
+            if rates is None:
+                model_costs = []
+                break
+            model_costs.append((data["input_tokens"]*rates[0]+data["output_tokens"]*rates[1])/1e6)
+        if model_costs:
+            cost = sum(model_costs)
+    return {"input_tokens":inputs,"output_tokens":outputs,"token_usage_status":status,"cost_usd":cost}
 
 
 def model_prices():
     try:
-        return {name: (float(input_rate), float(output_rate))
-                for name, (input_rate, output_rate) in json.loads(os.getenv("MODEL_PRICES_JSON","{}")).items()}
+        prices = {}
+        for name, (input_rate, output_rate) in json.loads(os.getenv("MODEL_PRICES_JSON","{}")).items():
+            rates = (float(input_rate), float(output_rate))
+            if all(math.isfinite(rate) and rate >= 0 for rate in rates):
+                prices[name] = rates
+        return prices
     except (AttributeError, TypeError, ValueError):
         LOG.warning("MODEL_PRICES_JSON must map model names to input and output rates.")
         return {}
