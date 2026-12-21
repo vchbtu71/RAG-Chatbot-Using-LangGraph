@@ -40,6 +40,9 @@ const themes = [
   { id: "charcoal", name: "Charcoal & Gold", description: "Plain black with a gold accent." },
 ];
 
+const PDF_UPLOAD_LIMIT_MB = Number(import.meta.env.VITE_MAX_PDF_SIZE_MB || 100);
+const IMAGE_UPLOAD_LIMIT_MB = Number(import.meta.env.VITE_MAX_IMAGE_SIZE_MB || 10);
+
 function normalizeAssistantMarkdown(content) {
   const markdown = typeof content === "string" ? content : String(content ?? "");
   return markdown.replace(/<br\s*\/?>/gi, (tag, offset, source) => {
@@ -71,6 +74,17 @@ function citePassages(answerId, count) {
     }
     visit(tree);
   };
+}
+
+function uploadSizeError(file) {
+  const extension = file.name.split(".").pop()?.toLowerCase();
+  const pdf = extension === "pdf";
+  const image = ["png", "jpg", "jpeg", "webp"].includes(extension);
+  const limit = pdf ? PDF_UPLOAD_LIMIT_MB * 1024 * 1024 : image ? IMAGE_UPLOAD_LIMIT_MB * 1024 * 1024 : 25 * 1024 * 1024;
+  if (file.size <= limit) return "";
+  return pdf ? `PDF files must be ${PDF_UPLOAD_LIMIT_MB} MiB or smaller.` : image
+    ? `Image files must be ${IMAGE_UPLOAD_LIMIT_MB} MiB or smaller.`
+    : "Supported documents must be 25 MiB or smaller.";
 }
 
 function App() {
@@ -251,6 +265,14 @@ function WorkspaceApp() {
   }
 
   async function attach(files) {
+    const oversized = files.find(file => uploadSizeError(file));
+    if (oversized) {
+      const message = uploadSizeError(oversized);
+      setUploadItems(files.map(file => ({name:file.name,size:file.size,started:Date.now(),status:"failed",
+        error:uploadSizeError(file) || message})));
+      setError(message);
+      return false;
+    }
     setUploading(true); setError("");
     const local = files.map(file => ({name:file.name,size:file.size,started:Date.now(),status:"uploading"}));
     setUploadItems(local); setUploadClock(Date.now());
@@ -302,6 +324,8 @@ function WorkspaceApp() {
   }
 
   async function reuploadDoc(id, file) {
+    const sizeError = uploadSizeError(file);
+    if (sizeError) { setError(sizeError); return; }
     setUploading(true); setError("");
     const local = {name:file.name,size:file.size,started:Date.now(),status:"uploading",docId:id};
     setUploadItems([local]); setUploadClock(Date.now());
@@ -655,7 +679,7 @@ function WorkspaceApp() {
                     }}
                   />
                 </label>
-                <span className="composer-hint">Attach documents to compare sources</span>
+                <span className="composer-hint">PDF up to {PDF_UPLOAD_LIMIT_MB} MB | Images up to {IMAGE_UPLOAD_LIMIT_MB} MB</span>
               </div>
               <button className="send-button" onClick={() => sendMessage()} disabled={locked || Boolean(queuedQuestion) || !draft.trim()} aria-label="Send message">
                 {busy ? <LoaderCircle size={17} className="spin" /> : <ArrowUp size={18} />}

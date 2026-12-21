@@ -209,12 +209,14 @@ The graph has independent retrieval and generation retry budgets (default two re
 
 ### 1. Document upload and indexing
 
-1. The browser uploads supported files to the authenticated conversation. The API validates the file and creates an owner-scoped document record, returning HTTP 202 for asynchronous indexing.
+1. The browser displays and prechecks separate file limits: PDFs up to 100 MiB and images up to 10 MiB. The API enforces the same configurable limits (`MAX_PDF_SIZE_MB`, `MAX_IMAGE_SIZE_MB`), checks received size and file content, then creates an owner-scoped document record. Asynchronous acceptance returns HTTP 202; exceeding a limit returns HTTP 413.
 2. FastAPI background tasks perform the default in-process dispatch. When Redis and a compatible worker are configured, the existing Celery path can dispatch indexing instead.
 3. Text PDFs use lightweight extraction. PyMuPDF handles PDF page text, outlines, and tables; existing readers support DOCX, XLSX, CSV, HTML, Markdown, and text. Images and pages requiring OCR use Tesseract when its executable and language data are installed.
 4. Pages are chunked independently. Each passage keeps stable document/chunk identifiers, original page, filename, and available section metadata.
 5. Dense and sparse vectors are written as named Qdrant vectors. Low-memory mode retains conservative batch size 1. Failed indexing attempts clean up partial vector writes where possible.
 6. The document list exposes queued, indexing, ready, and failed states. Original PDFs and cited excerpts are fetched through authenticated conversation-scoped endpoints; no public file URL is issued.
+
+The 100 MiB PDF limit is an upload-acceptance ceiling, not a guarantee that a hosted instance can finish indexing every file of that size. Original files use the existing database BLOB storage; parsing also needs memory and CPU after upload. The checked-in Render service uses the free plan, currently documented by Render as 512 MB RAM and 0.1 CPU. A 100 MiB upload can require more memory during multipart handling, BLOB persistence and parsing, so hosted processing at 50 MiB and near 100 MiB has not been verified by this change. Review the [current Render compute limits](https://render.com/docs/compute-plans) before setting production expectations.
 
 ### 2. Question to grounded answer
 
@@ -289,6 +291,8 @@ Start from [.env.example](.env.example); never commit `.env` or provider credent
 
 | Variable | Purpose |
 | --- | --- |
+| `MAX_PDF_SIZE_MB`, `MAX_IMAGE_SIZE_MB` | Backend upload caps in whole MiB; defaults are `100` and `10`. |
+| `VITE_MAX_PDF_SIZE_MB`, `VITE_MAX_IMAGE_SIZE_MB` | Vercel-side size precheck and upload-limit label; keep these matched to the backend values. |
 | `GROQ_API_KEY` | Required for real LLM requests. |
 | `QDRANT_URL`, `QDRANT_API_KEY` | Qdrant Cloud connection; leave the URL blank for local embedded Qdrant. |
 | `FRONTEND_ORIGINS`, `APP_ENV` | Exact CORS origins and environment validation. |
@@ -308,8 +312,8 @@ See [production backend notes](docs/PRODUCTION_BACKEND.md), [OCR and retry behav
 
 | Check | Result |
 | --- | --- |
-| Backend: `uv run python -m pytest -q -rs` | **156 passed, 1 skipped, 0 failed**; the skipped test needs a disposable PostgreSQL service. |
-| Frontend: `npm.cmd test` | **23 passed, 0 failed** (20 Vitest/RTL component tests and 3 Node tests). |
+| Backend: `uv run python -m pytest -q -rs` | **161 passed, 1 skipped, 0 failed**; the skipped test needs a disposable PostgreSQL service. |
+| Frontend: `npm.cmd test` | **24 passed, 0 failed** (21 Vitest/RTL component tests and 3 Node tests). |
 | Frontend production build: `npm.cmd run build` | **Passed**. |
 | Hosted Render health/readiness | Both HTTP 200; readiness reported database and Qdrant ready. |
 | Hosted synthetic PDF ingestion | Upload accepted and document reached `ready`. |
@@ -336,7 +340,7 @@ These are local retrieval-only results from synthetic data, not hosted latency o
 ## Deployment
 
 - **API:** existing native Python web service in [render.yaml](render.yaml), deployed on Render. Build: `pip install uv && uv sync --frozen`; start: `uv run uvicorn api:app --host 0.0.0.0 --port $PORT --no-access-log`.
-- **Frontend:** existing Vite project deployed on Vercel from `frontend`; set `VITE_API_URL` to the Render API origin.
+- **Frontend:** existing Vite project deployed on Vercel from `frontend`; set `VITE_API_URL` to the Render API origin and set `VITE_MAX_PDF_SIZE_MB` / `VITE_MAX_IMAGE_SIZE_MB` to match the backend caps.
 - **Secrets:** set `GROQ_API_KEY`, Qdrant credentials, database URL, CORS origin, and optional tool keys in the relevant hosting environment settings. Never place backend keys in Vercel/frontend variables or Git.
 - **Health:** Render checks `/api/health`; clients can use `/api/ready` for required dependency readiness.
 - **No Docker or CI/CD:** deployment remains through the existing native hosting services and their dashboards.

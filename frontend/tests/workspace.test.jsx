@@ -103,6 +103,16 @@ describe("critical ContextIQ workspace journeys", () => {
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
   });
 
+  it("shows separate PDF/image limits and rejects an oversized PDF before upload", async () => {
+    await openWorkspace();
+    expect(screen.getByText("PDF up to 100 MB | Images up to 10 MB")).toBeInTheDocument();
+    const file = new File(["small fixture"], "large.pdf", { type: "application/pdf" });
+    Object.defineProperty(file, "size", { configurable: true, value: 100 * 1024 * 1024 + 1 });
+    fireEvent.change(screen.getByLabelText("Attach documents"), { target: { files: [file] } });
+    expect((await screen.findAllByText("PDF files must be 100 MiB or smaller.")).length).toBeGreaterThan(0);
+    expect(apiMock.mock.calls.some(([path, options]) => path === "/threads/thread-test/documents" && options?.method === "POST")).toBe(false);
+  });
+
   it("clears a completed PDF card from the composer after sending its question", async () => {
     await openWorkspace();
     apiMock.mockImplementation(async (path, options = {}) => {

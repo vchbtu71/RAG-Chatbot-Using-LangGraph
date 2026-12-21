@@ -18,7 +18,7 @@ All routes below are nested under the authenticated, owner-checked conversation 
 
 The frontend sends its bearer token to fetch the original PDF, creates an in-memory browser object URL, and opens the cited page in the browser's PDF viewer. It does not create a public or permanent file URL. The object URL is revoked when the viewer closes or its source changes. If a document has been deleted, the old answer still shows its saved excerpt; the app explains that the original file can no longer be opened.
 
-PDF uploads are checked for the PDF file signature, are limited to 25 MB and 500 pages, and display a sanitized basename. React renders source text as text, not injected HTML. PDF sections are populated from document outlines; files without outlines have no section label.
+PDF uploads are checked for the PDF file signature, default to a 100 MiB upload cap (`MAX_PDF_SIZE_MB`), and retain the 500-page processing limit. PNG/JPEG/WebP uploads default to 10 MiB (`MAX_IMAGE_SIZE_MB`) and retain the OCR pixel guard. React renders source text as text, not injected HTML. PDF sections are populated from document outlines; files without outlines have no section label. The upload cap is not a guarantee that a memory-constrained hosted worker can complete indexing of a very large PDF.
 
 Original uploaded files are stored in the existing PostgreSQL `docs.original` column. On hosted use, set `DATABASE_URL` to a managed persistent PostgreSQL database. Local SQLite files and vector-store files are development storage and may not survive an ephemeral deployment. Qdrant stores passage text and vectors, not the original PDF preview file.
 

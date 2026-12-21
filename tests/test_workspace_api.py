@@ -3,11 +3,16 @@ import sys
 import tempfile
 import time
 import unittest
+import io
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pymupdf
+from PIL import Image
+from PIL.PngImagePlugin import PngInfo
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
@@ -237,6 +242,95 @@ class WorkspaceApiTests(unittest.TestCase):
         safe = api.sanitize_filename("..\\report:<2026>.pdf")
         self.assertEqual(safe,"report2026.pdf")
 
+    def test_upload_size_limits_are_file_specific_and_exact(self):
+        mib=1024**2
+        for size in (25*mib,50*mib,99*mib,100*mib):
+            with self.subTest(pdf_size=size):
+                self.assertEqual(api._check_upload_size("sample.pdf",size),100*mib)
+        with self.assertRaises(HTTPException) as pdf_error:
+            api._check_upload_size("sample.pdf",100*mib+1)
+        self.assertEqual(pdf_error.exception.status_code,413)
+        self.assertIn("PDF",pdf_error.exception.detail)
+        self.assertEqual(api._check_upload_size("sample.png",10*mib),10*mib)
+        with self.assertRaises(HTTPException) as image_error:
+            api._check_upload_size("sample.jpg",10*mib+1)
+        self.assertEqual(image_error.exception.status_code,413)
+        self.assertIn("Image",image_error.exception.detail)
+        self.assertEqual(api._check_upload_size("notes.docx",25*mib),25*mib)
+        with self.assertRaises(HTTPException):
+            api._check_upload_size("notes.docx",25*mib+1)
+
+        class OversizedMultipartFile:
+            size=100*mib+1
+            read_called=False
+            async def seek(self,position):
+                return None
+            async def read(self,size):
+                self.read_called=True
+                raise AssertionError("Oversized multipart data must be rejected before materializing it")
+
+        upload=OversizedMultipartFile()
+        with self.assertRaises(HTTPException) as request_error:
+            asyncio.run(api.read_upload(upload,"sample.pdf"))
+        self.assertEqual(request_error.exception.status_code,413)
+        self.assertFalse(upload.read_called)
+
+    def test_large_pdf_upload_reader_accepts_50_and_99_mib_without_indexing(self):
+        class SparsePdfUpload:
+            def __init__(self,size):
+                self.size=size
+                self.file=tempfile.TemporaryFile()
+                self.file.write(b"%PDF-1.7\n")
+                self.file.truncate(size)
+            async def seek(self,position):
+                self.file.seek(position)
+            async def read(self,size):
+                return self.file.read(size)
+
+        for size in (50*1024**2,99*1024**2):
+            with self.subTest(pdf_size_mib=size//1024**2):
+                upload=SparsePdfUpload(size)
+                try:
+                    data=asyncio.run(api.read_upload(upload,"large.pdf"))
+                    self.assertEqual(len(data),size)
+                    self.assertTrue(data.startswith(b"%PDF-1.7"))
+                    del data
+                finally:
+                    upload.file.close()
+
+    def test_normal_png_and_jpeg_uploads_pass_content_validation(self):
+        for suffix,format_name in (("png","PNG"),("jpg","JPEG")):
+            with self.subTest(suffix=suffix):
+                buffer=io.BytesIO()
+                Image.new("RGB",(40,20),"white").save(buffer,format=format_name)
+                response=self.client.post(self.base+"/documents",headers=self.owner,
+                    files={"file":(f"image.{suffix}",buffer.getvalue(),f"image/{suffix}")})
+                self.assertEqual(response.status_code,202,response.text)
+
+    def test_image_upload_accepts_exact_ten_mib_and_rejects_one_byte_over(self):
+        target=10*1024**2
+        base=io.BytesIO()
+        Image.new("RGB",(40,20),"white").save(base,format="PNG")
+        padding_size=target-len(base.getvalue())-len(b"padding\0")-12
+        info=PngInfo()
+        info.add_text("padding","x"*padding_size)
+        boundary=io.BytesIO()
+        Image.new("RGB",(40,20),"white").save(boundary,format="PNG",pnginfo=info)
+        content=boundary.getvalue()
+        self.assertEqual(len(content),target)
+        accepted=self.client.post(self.base+"/documents",headers=self.owner,
+            files={"file":("boundary.png",content,"image/png")})
+        self.assertEqual(accepted.status_code,202,accepted.text)
+        rejected=self.client.post(self.base+"/documents",headers=self.owner,
+            files={"file":("over.png",content+b"x","image/png")})
+        self.assertEqual(rejected.status_code,413,rejected.text)
+        self.assertIn("Image",rejected.json()["detail"])
+
+    def test_image_upload_rejects_mismatched_or_invalid_content(self):
+        response=self.client.post(self.base+"/documents",headers=self.owner,
+            files={"file":("image.png",b"%PDF-1.7 not an image","image/png")})
+        self.assertEqual(response.status_code,415,response.text)
+
     def test_failed_document_retry_keeps_original_and_reuses_record(self):
         with db() as conn:
             conn.execute("INSERT INTO docs(id,thread,filename,status,error,original,created) "
@@ -299,7 +393,9 @@ class WorkspaceApiTests(unittest.TestCase):
                                   files={"file":("replacement.png",b"image","image/png")})
         self.assertEqual(denied.status_code,404)
 
-        replacement = b"\x89PNG\r\n\x1a\nnew image content"
+        replacement_buffer=io.BytesIO()
+        Image.new("RGB",(12,8),"white").save(replacement_buffer,format="PNG")
+        replacement=replacement_buffer.getvalue()
         with patch("api.dispatch_index") as dispatch:
             accepted = self.client.post(self.base+"/documents/missing-original/reupload",headers=self.owner,
                                         files={"file":("replacement.png",replacement,"image/png")})

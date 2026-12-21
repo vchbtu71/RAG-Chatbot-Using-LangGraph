@@ -46,7 +46,37 @@ COLLECTION = os.getenv("CONTEXTIQ_COLLECTION", "contextiq_hybrid_v2")
 LEGACY_COLLECTION = os.getenv("CONTEXTIQ_LEGACY_COLLECTION", "rag-chatbot-documents")
 VECTOR_VERSION = 3 if EMBEDDING_PROVIDER == "qdrant_cloud" else 2
 SUFFIXES = {".pdf", ".docx", ".csv", ".xlsx", ".png", ".jpeg", ".jpg", ".webp", ".txt", ".md", ".html", ".htm"}
+
+
+def _upload_limit_mb(name, default):
+    raw = os.getenv(name, str(default)).strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise RuntimeError(f"{name} must be a positive whole number of MiB.") from None
+    if value < 1:
+        raise RuntimeError(f"{name} must be a positive whole number of MiB.")
+    return value
+
+
+MAX_PDF_SIZE_MB = _upload_limit_mb("MAX_PDF_SIZE_MB", 100)
+MAX_IMAGE_SIZE_MB = _upload_limit_mb("MAX_IMAGE_SIZE_MB", 10)
+MAX_PDF_BYTES = MAX_PDF_SIZE_MB * 1024**2
+MAX_IMAGE_BYTES = MAX_IMAGE_SIZE_MB * 1024**2
+# Keep the established limit for supported non-PDF, non-image documents.
 MAX_BYTES = 25 * 1024**2
+IMAGE_SUFFIXES = {".png", ".jpeg", ".jpg", ".webp"}
+
+
+def upload_limit_bytes(filename):
+    suffix = Path(str(filename or "")).suffix.lower()
+    if suffix == ".pdf":
+        return MAX_PDF_BYTES
+    if suffix in IMAGE_SUFFIXES:
+        return MAX_IMAGE_BYTES
+    return MAX_BYTES
+
+
 _dense_inference_lock = Lock()
 
 

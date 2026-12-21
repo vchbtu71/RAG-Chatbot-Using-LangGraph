@@ -26,6 +26,10 @@ services:
         value: "true"
       - key: EMBEDDING_LOW_MEMORY
         value: "true"
+      - key: MAX_PDF_SIZE_MB
+        value: "100"
+      - key: MAX_IMAGE_SIZE_MB
+        value: "10"
       - key: EMBEDDING_PROVIDER
         value: qdrant_cloud
       - key: RETRIEVAL_DENSE_MODEL

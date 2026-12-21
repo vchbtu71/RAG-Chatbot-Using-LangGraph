@@ -36,8 +36,9 @@ from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from pydantic import BaseModel, Field
 from psycopg.errors import UniqueViolation
 
-from document_index import (DENSE, MAX_BYTES, SUFFIXES, VECTOR_VERSION, index_document,
-                            recover_interrupted_indexes, remove_vectors)
+from document_index import (DENSE, SUFFIXES, VECTOR_VERSION, index_document,
+                            low_memory_embedding, recover_interrupted_indexes, remove_vectors,
+                            upload_limit_bytes)
 from evaluation import persistence as evaluations
 from evaluation.routes import router as evaluation_router
 from evaluation.schemas import RetrievedContext
@@ -375,13 +376,115 @@ def enqueue(thread, filename, data, background, *, synchronous=False):
 
 
 def validate_upload(filename,data):
-    if not data or len(data)>MAX_BYTES:
-        raise HTTPException(413,"Choose a nonempty file of at most 25 MB.")
+    if not data:
+        raise HTTPException(400,"The uploaded file is empty.")
     suffix=Path(sanitize_filename(filename)).suffix.lower()
     if suffix not in SUFFIXES:
         raise HTTPException(415,"Unsupported document format.")
-    if suffix==".pdf" and b"%PDF-" not in data[:1024]:
+    limit=upload_limit_bytes(filename)
+    if len(data)>limit:
+        label="PDF" if suffix==".pdf" else "Image" if suffix in {".png",".jpg",".jpeg",".webp"} else "Document"
+        size_mb=limit//(1024**2)
+        raise HTTPException(413,f"{label} files must be {size_mb} MiB or smaller.")
+    header=data[:4096]
+    if suffix==".pdf" and b"%PDF-" not in header[:1024]:
         raise HTTPException(415,"The uploaded file is not a valid PDF.")
+    if suffix in {".png",".jpg",".jpeg",".webp"}:
+        import io
+        import warnings
+        from PIL import Image
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error",Image.DecompressionBombWarning)
+                with Image.open(io.BytesIO(data)) as image:
+                    expected={".png":"PNG",".jpg":"JPEG",".jpeg":"JPEG",".webp":"WEBP"}[suffix]
+                    if image.format != expected:
+                        raise ValueError("Image content does not match its file extension.")
+                    max_pixels=3_000_000 if low_memory_embedding() else 30_000_000
+                    if image.width*image.height>max_pixels:
+                        raise HTTPException(413,f"Image dimensions exceed the configured {max_pixels:,}-pixel processing limit.")
+                    image.verify()
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(415,"The uploaded image is invalid or does not match its file extension.") from None
+    elif suffix in {".docx",".xlsx"}:
+        if not header.startswith(b"PK\x03\x04"):
+            raise HTTPException(415,"The uploaded file content does not match the supported document format.")
+    elif suffix in {".txt",".md",".csv",".html",".htm"}:
+        try:
+            sample=header.decode("utf-8-sig")
+            if "\x00" in sample:
+                raise ValueError
+        except UnicodeDecodeError:
+            raise HTTPException(415,"The uploaded file is not valid UTF-8 text.") from None
+
+
+def _check_upload_size(filename,size):
+    limit=upload_limit_bytes(filename)
+    if size>limit:
+        suffix=Path(sanitize_filename(filename)).suffix.lower()
+        label="PDF" if suffix==".pdf" else "Image" if suffix in {".png",".jpg",".jpeg",".webp"} else "Document"
+        raise HTTPException(413,f"{label} files must be {limit//(1024**2)} MiB or smaller.")
+    return limit
+
+
+async def read_upload(file,filename):
+    """Validate a spooled multipart file and materialize it once, within its type limit."""
+    limit=_check_upload_size(filename,file.size or 0)
+    await file.seek(0)
+    header=await file.read(4096)
+    # Validate type and image dimensions before allocating a full in-memory copy.
+    suffix=Path(sanitize_filename(filename)).suffix.lower()
+    if suffix==".pdf" and b"%PDF-" not in header[:1024]:
+        raise HTTPException(415,"The uploaded file is not a valid PDF.")
+    if suffix in {".png",".jpg",".jpeg",".webp"}:
+        _validate_image_header_and_dimensions(filename,header,file)
+    await file.seek(0)
+    data=await file.read(limit+1)
+    if len(data)>limit:
+        _check_upload_size(filename,len(data))
+    return data
+
+
+def _validate_image_header_and_dimensions(filename,header,file):
+    # Pillow can inspect its format and dimensions without decoding pixels. Full
+    # content verification runs once against the bounded payload before persistence.
+    import warnings
+    from PIL import Image
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error",Image.DecompressionBombWarning)
+            file.file.seek(0)
+            with Image.open(file.file) as image:
+                expected={".png":"PNG",".jpg":"JPEG",".jpeg":"JPEG",".webp":"WEBP"}[Path(sanitize_filename(filename)).suffix.lower()]
+                if image.format != expected:
+                    raise ValueError("Image content does not match its file extension.")
+                max_pixels=3_000_000 if low_memory_embedding() else 30_000_000
+                if image.width*image.height>max_pixels:
+                    raise HTTPException(413,f"Image dimensions exceed the configured {max_pixels:,}-pixel processing limit.")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(415,"The uploaded image is invalid or does not match its file extension.") from None
+    finally:
+        file.file.seek(0)
+
+
+def read_upload_sync(file,filename):
+    limit=_check_upload_size(filename,file.size or 0)
+    file.file.seek(0)
+    header=file.file.read(4096)
+    suffix=Path(sanitize_filename(filename)).suffix.lower()
+    if suffix==".pdf" and b"%PDF-" not in header[:1024]:
+        raise HTTPException(415,"The uploaded file is not a valid PDF.")
+    if suffix in {".png",".jpg",".jpeg",".webp"}:
+        _validate_image_header_and_dimensions(filename,header,file)
+    file.file.seek(0)
+    data=file.file.read(limit+1)
+    if len(data)>limit:
+        _check_upload_size(filename,len(data))
+    return data
 
 
 def dispatch_index(id_, background):
@@ -430,7 +533,7 @@ async def reupload_document(thread_id: str, doc_id: str, background: BackgroundT
                             file: UploadFile=File(...), uid=Depends(principal)):
     limit("upload:"+uid,12)
     filename=sanitize_filename(file.filename)
-    data=await file.read(MAX_BYTES+1)
+    data=await read_upload(file,filename)
     validate_upload(filename,data)
     with thread_lease(thread_id), db() as conn:
         current=conn.execute("SELECT status,original IS NOT NULL AS original_available FROM docs WHERE id=? AND thread=?",
@@ -467,7 +570,7 @@ async def upload(thread_id: str, background: BackgroundTasks, file: UploadFile=F
     filename = sanitize_filename(file.filename)
     if Path(filename).suffix.lower() not in SUFFIXES:
         raise HTTPException(415,"Unsupported document format.")
-    return enqueue(thread_id,filename,await file.read(MAX_BYTES+1),background)
+    return enqueue(thread_id,filename,await read_upload(file,filename),background)
 
 
 @private.post("/pdf")
@@ -476,7 +579,7 @@ def legacy_pdf(thread_id: str, file: UploadFile=File(...), uid=Depends(principal
     name = sanitize_filename(file.filename)
     if Path(name).suffix.lower() != ".pdf":
         raise HTTPException(415,"Choose a PDF.")
-    item = enqueue(thread_id,name,file.file.read(MAX_BYTES+1),None,synchronous=True)
+    item = enqueue(thread_id,name,read_upload_sync(file,name),None,synchronous=True)
     result = next(d for d in doc_list(thread_id) if d["id"]==item["id"])
     if result["status"]!="ready":
         raise HTTPException(422,result["error"])
