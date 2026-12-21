@@ -338,6 +338,15 @@ function WorkspaceApp() {
     if (documentDependent && docs.length && !readyDocs) {
       setError("Documents are not ready yet. Your question is preserved; retry after indexing finishes."); return;
     }
+    if (!options.regenerate) {
+      // A completed upload card is only a composer attachment status. Keep
+      // in-flight and failed cards visible, while the ready document remains
+      // available in this chat's Documents menu for retrieval and citations.
+      setUploadItems(items => items.filter(item => {
+        const doc = docs.find(entry => entry.id === item.docId) || docs.find(entry => entry.filename === item.name);
+        return ["uploading", "queued", "indexing", "failed"].includes(doc?.status || item.status);
+      }));
+    }
     setError(""); if (!options.regenerate) setDraft(""); setBusy(true); setPartial(""); setActivity("Starting"); setAgentEvents([]);
     try {
       const id = await ensureThread();

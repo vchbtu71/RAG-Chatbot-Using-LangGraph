@@ -91,6 +91,31 @@ describe("critical ContextIQ workspace journeys", () => {
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
   });
 
+  it("clears a completed PDF card from the composer after sending its question", async () => {
+    await openWorkspace();
+    apiMock.mockImplementation(async (path, options = {}) => {
+      if (path === "/threads/thread-test/documents" && options.method === "POST") {
+        threadDocs = [{ id: "doc-ready", filename: "guide.pdf", status: "ready", pages: 2, chunks: 4, size_bytes: 1024 }];
+        return { id: "doc-ready" };
+      }
+      if (path === "/threads/thread-test/documents") return threadDocs;
+      if (path === "/threads") return [{ id: "thread-test", title: "Test conversation" }];
+      throw new Error(`Unexpected mocked API call: ${path} ${options.method || "GET"}`);
+    });
+    fireEvent.change(screen.getByLabelText("Attach documents"), {
+      target: { files: [new File(["pdf fixture"], "guide.pdf", { type: "application/pdf" })] },
+    });
+    await waitFor(() => expect(screen.getByText(/Ready/, { selector: ".processing-head span" })).toBeInTheDocument());
+    fireEvent.change(screen.getByRole("textbox", { name: "Message ContextIQ" }), {
+      target: { value: "Summarize this PDF." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("Updated answer [1].");
+    expect(document.querySelector(".processing-card")).not.toBeInTheDocument();
+    fireEvent.click(document.querySelector(".chat-documents-menu > summary"));
+    expect(screen.getByText("guide.pdf")).toBeInTheDocument();
+  });
+
   it("copies an assistant response using the clipboard", async () => {
     await openWorkspace({ messages: [{ role: "assistant", content: "A grounded answer.", answer_id: "answer-1", sources: [], grounding_valid: true }] });
     const writeText = vi.fn().mockResolvedValue(undefined);
