@@ -6,9 +6,7 @@
 @media(max-height:680px) and (min-width:761px){.welcome-block{transform:scale(.9)}.suggestion-grid{margin-top:23px}}
 
 /* Theme palettes and the theme selector. */
-html[data-theme="crimson"]{--page:#130b0c;--sidebar:#1b1112;--surface:#211516;--surface-raised:#291b1c;--surface-hover:#332324;--text-main:#f2e9e6;--text-soft:#c5b2ae;--text-dim:#897875;--theme-accent:#e4c274;--theme-accent-2:#c64c50;--theme-glow:rgba(159,44,45,.18);--theme-line:rgba(232,192,118,.14);--theme-on-accent:#241716}
 html[data-theme="ember"]{--page:#120d0b;--sidebar:#1b1310;--surface:#211714;--surface-raised:#2a1c17;--surface-hover:#38241d;--text-main:#f4ece8;--text-soft:#c7b4ad;--text-dim:#8e7c75;--theme-accent:#f39a77;--theme-accent-2:#ce7551;--theme-glow:rgba(203,94,63,.17);--theme-line:rgba(243,154,119,.15);--theme-on-accent:#281813}
-html[data-theme="violet"]{--page:#0e0b18;--sidebar:#141122;--surface:#19162a;--surface-raised:#211d36;--surface-hover:#2b2545;--text-main:#f0edf8;--text-soft:#bbb4d0;--text-dim:#817b95;--theme-accent:#b29aff;--theme-accent-2:#8062dd;--theme-glow:rgba(112,79,194,.2);--theme-line:rgba(178,154,255,.15);--theme-on-accent:#211832}
 html[data-theme="charcoal"]{--page:#111110;--sidebar:#171715;--surface:#1d1d1a;--surface-raised:#262621;--surface-hover:#303029;--text-main:#efeee8;--text-soft:#bbb9ae;--text-dim:#858378;--theme-accent:#d5ba70;--theme-accent-2:#a48c4c;--theme-glow:rgba(153,128,61,.12);--theme-line:rgba(213,186,112,.15);--theme-on-accent:#211e15}
 html[data-theme]{color:var(--text-main);background:var(--page);transition:background-color .22s,color .22s}
 html[data-theme] .app-shell{color:var(--text-main);background:var(--page)}
@@ -68,8 +66,6 @@ html[data-theme] .scroll-bottom{background:var(--surface-raised);border-color:va
 .theme-swatch i:nth-child(2){right:-1px;top:6px;background:var(--swatch-b)}
 .theme-swatch i:nth-child(3){right:4px;bottom:-2px;background:var(--swatch-c)}
 .swatch-ember{--swatch-bg:#0e0b0a;--swatch-a:#f29a78;--swatch-b:#c96849;--swatch-c:#ed8d6c;--swatch-glow:#d76c4b35}
-.swatch-violet{--swatch-bg:#100d20;--swatch-a:#a78bfa;--swatch-b:#7858d3;--swatch-c:#9a7bf0;--swatch-glow:#8d6eea3d}
-.swatch-crimson{--swatch-bg:#100b0b;--swatch-a:#e1bd70;--swatch-b:#bb3e42;--swatch-c:#dfbd73;--swatch-glow:#bf4d4233}
 .swatch-charcoal{--swatch-bg:#11110f;--swatch-a:#d4b96e;--swatch-b:#72623b;--swatch-c:#bda45e;--swatch-glow:#c5a94c2b}
 .theme-option-copy{min-width:0;display:flex;flex:1;flex-direction:column;gap:4px}
 .theme-option-copy strong{color:var(--text-main);font:700 14px Manrope,sans-serif;letter-spacing:-.2px}

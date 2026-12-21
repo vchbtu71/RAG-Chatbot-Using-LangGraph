@@ -37,8 +37,6 @@ const suggestions = [
 
 const themes = [
   { id: "ember", name: "Ember Night", description: "Warm peach on black." },
-  { id: "violet", name: "Violet", description: "Deep indigo with lavender light." },
-  { id: "crimson", name: "Crimson & Gold", description: "A red-black glow, gold buttons. The default." },
   { id: "charcoal", name: "Charcoal & Gold", description: "Plain black with a gold accent." },
 ];
 
@@ -106,7 +104,10 @@ function WorkspaceApp() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [fileInputKey, setFileInputKey] = useState(0);
   const [reuploadTargetId, setReuploadTargetId] = useState(null);
-  const [theme, setTheme] = useState(() => localStorage.getItem("nova-theme") || "crimson");
+  const [theme, setTheme] = useState(() => {
+    const saved = localStorage.getItem("nova-theme");
+    return themes.some((option) => option.id === saved) ? saved : "ember";
+  });
   const [themeOpen, setThemeOpen] = useState(false);
   const bottomRef = useRef(null);
   const textareaRef = useRef(null);

@@ -70,6 +70,18 @@ describe("critical ContextIQ workspace journeys", () => {
     expect(screen.queryByRole("heading", { name: "Preparing your AI workspace" })).not.toBeInTheDocument();
   });
 
+  it("removes Violet and Crimson themes and migrates an old saved theme", async () => {
+    localStorage.setItem("nova-theme", "violet");
+    await openWorkspace();
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe("ember"));
+    fireEvent.click(screen.getByRole("button", { name: "Choose theme" }));
+    expect(screen.getByRole("radio", { name: /Ember Night/ })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Charcoal & Gold/ })).toBeInTheDocument();
+    expect(screen.queryByText("Violet")).not.toBeInTheDocument();
+    expect(screen.queryByText("Crimson & Gold")).not.toBeInTheDocument();
+    expect(localStorage.getItem("nova-theme")).toBe("ember");
+  });
+
   it("shows the uploaded PDF processing status while keeping the composer available", async () => {
     threadDocs = [{ id: "doc-queued", filename: "guide.pdf", status: "queued", pages: 0, chunks: 0 }];
     apiMock.mockImplementation(async (path, options = {}) => {
