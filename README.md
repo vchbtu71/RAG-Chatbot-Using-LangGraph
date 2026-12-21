@@ -22,6 +22,7 @@ This is a portfolio project with measurable trade-offs and explicit limitations,
 ## Architecture
 
 ```mermaid
+%%{init: {"theme":"base","themeVariables":{"background":"#050505","primaryColor":"#2f2f2f","primaryTextColor":"#ededed","primaryBorderColor":"#454545","lineColor":"#a5a5a5","secondaryColor":"#080d10","tertiaryColor":"#080d0a","fontFamily":"Inter, ui-sans-serif, system-ui"}}}%%
 flowchart TB
     subgraph Client[Browser - React and Vite]
         UI[Chat, documents, citations, analytics]
@@ -79,11 +80,37 @@ flowchart TB
     GRAPH --> EVENTS --> UI
     SNAP --> EVAL
     GRAPH -. opt-in safe metadata .-> LANGSMITH
+
+    classDef neutral fill:#2f2f2f,stroke:#454545,stroke-width:1px,color:#ededed;
+    classDef api fill:#10151a,stroke:#49515a,stroke-width:1px,color:#ededed;
+    classDef semantic fill:#080d12,stroke:#34414a,stroke-width:1px,color:#ededed;
+    classDef keyword fill:#080e0a,stroke:#34483a,stroke-width:1px,color:#ededed;
+    classDef gold fill:#171309,stroke:#675535,stroke-width:1px,color:#f0ece2;
+    classDef green fill:#09130e,stroke:#296548,stroke-width:1px,color:#e7f1eb;
+    classDef storage fill:#292929,stroke:#494949,stroke-width:1px,color:#ededed;
+    classDef optional fill:#171717,stroke:#484848,stroke-width:1px,stroke-dasharray:4 3,color:#c8c8c8;
+    class UI,EVENTS neutral;
+    class AUTH,INGEST,GRAPH,SNAP,EVAL api;
+    class PARSE,CHUNK,VECT neutral;
+    class OCR gold;
+    class DENSE semantic;
+    class SPARSE keyword;
+    class RRF neutral;
+    class RERANK,GRADE gold;
+    class VALIDATE green;
+    class STORE,QDRANT storage;
+    class PROVIDER,TOOLS api;
+    class REDIS,CELERY,LANGSMITH optional;
+    style Client fill:#050505,stroke:#303030,stroke-width:1px
+    style API fill:#050505,stroke:#303030,stroke-width:1px
+    style Ingest fill:#050505,stroke:#303030,stroke-width:1px
+    style Retrieval fill:#050505,stroke:#303030,stroke-width:1px
 ```
 
 ### Query graph at a glance
 
 ```mermaid
+%%{init: {"theme":"base","themeVariables":{"background":"#050505","primaryColor":"#2f2f2f","primaryTextColor":"#ededed","primaryBorderColor":"#454545","lineColor":"#a5a5a5","secondaryColor":"#080d10","tertiaryColor":"#09130e","fontFamily":"Inter, ui-sans-serif, system-ui"}}}%%
 flowchart TD
     START([User question and conversation]) --> CLASSIFY[classify_intent]
     CLASSIFY -->|documents or resume| REWRITE[rewrite_query]
@@ -110,6 +137,19 @@ flowchart TD
     VERIFY -->|Could not verify safely| ABSTAIN
     CLARIFY --> FINAL
     ABSTAIN --> FINAL
+
+    classDef neutral fill:#2f2f2f,stroke:#454545,stroke-width:1px,color:#ededed;
+    classDef route fill:#090d11,stroke:#454545,stroke-width:1px,color:#ededed;
+    classDef evidence fill:#171309,stroke:#675535,stroke-width:1px,color:#f0ece2;
+    classDef tool fill:#08100b,stroke:#34483a,stroke-width:1px,color:#ededed;
+    classDef success fill:#09130e,stroke:#296548,stroke-width:1px,color:#e7f1eb;
+    classDef fail fill:#17100c,stroke:#6a3d2b,stroke-width:1px,color:#f0e7e2;
+    class START,FINAL neutral;
+    class CLASSIFY,REWRITE,RETRIEVE,RERANK route;
+    class GRADE,VERIFY evidence;
+    class WEB,CALC,STOCK,GENERATE tool;
+    class CLARIFY success;
+    class ABSTAIN fail;
 ```
 
 `classify_intent` is the entry point for every turn. It chooses one route from server-validated structured output, then applies deterministic safeguards so an explicit authorized document selection cannot be bypassed by a generic route. The diagram shows conditional edges: general chat skips retrieval, and a clear standalone document question can pass through `rewrite_query` without making a rewrite-model call.
@@ -117,6 +157,7 @@ flowchart TD
 ### Hybrid retrieval flow
 
 ```mermaid
+%%{init: {"theme":"base","themeVariables":{"background":"#050505","primaryColor":"#2f2f2f","primaryTextColor":"#ededed","primaryBorderColor":"#454545","lineColor":"#a5a5a5","secondaryColor":"#080d12","tertiaryColor":"#080e0a","fontFamily":"Inter, ui-sans-serif, system-ui"}}}%%
 flowchart LR
     Q[Authorized query and selected document IDs] --> D[Dense semantic search]
     Q --> S[Sparse keyword search]
@@ -128,6 +169,18 @@ flowchart LR
     G -->|insufficient| RW[Rewrite and bounded retrieval retry]
     RW --> D
     RW --> S
+
+    classDef neutral fill:#2f2f2f,stroke:#454545,stroke-width:1px,color:#ededed;
+    classDef semantic fill:#080d12,stroke:#34414a,stroke-width:1px,color:#ededed;
+    classDef keyword fill:#080e0a,stroke:#34483a,stroke-width:1px,color:#ededed;
+    classDef gold fill:#171309,stroke:#675535,stroke-width:1px,color:#f0ece2;
+    classDef green fill:#09130e,stroke:#296548,stroke-width:1px,color:#e7f1eb;
+    class Q neutral;
+    class D semantic;
+    class S keyword;
+    class F,X,G gold;
+    class A green;
+    class RW neutral;
 ```
 
 Dense and sparse branches use the same owner, conversation, ready-document, and user-selection filters. The sparse path uses deterministic hashed BM25-compatible tokens (not a learned sparse model); Qdrant applies IDF weighting. RRF combines ranks instead of comparing scores from different retrievers. Duplicate passages are removed before optional cross-encoder scoring. On the current Render configuration the local cross-encoder is disabled for memory safety, so the fused RRF order is used there.
