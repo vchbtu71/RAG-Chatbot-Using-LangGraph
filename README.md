@@ -84,23 +84,73 @@ flowchart TB
 ### Query graph at a glance
 
 ```mermaid
-flowchart LR
-    Q[Question and conversation] --> C[Classify intent]
-    C -->|General| A[Generate direct answer]
-    C -->|Documents or resume| W[Rewrite only when context needs it]
-    W --> R[Dense and sparse retrieval]
-    R --> F[RRF and optional reranking]
-    F --> G[Grade evidence]
-    G -->|Insufficient and retry budget remains| W
-    G -->|Sufficient| A
-    C -->|Web, calculator, stock| T[Validate tool arguments and call allowlisted tool]
-    T --> A
-    A --> V[Validate grounding and citation IDs]
-    V -->|Needs repair and budget remains| W
-    V -->|Supported| S[Save answer, exact contexts, analytics]
-    V -->|Evidence remains insufficient| X[Abstain]
-    X --> S
+flowchart TD
+    START([User question and conversation]) --> CLASSIFY[classify_intent]
+    CLASSIFY -->|documents or resume| REWRITE[rewrite_query]
+    CLASSIFY -->|web| WEB[execute_web_search]
+    CLASSIFY -->|calculator| CALC[execute_calculator]
+    CLASSIFY -->|stock| STOCK[execute_stock_lookup]
+    CLASSIFY -->|general| GENERATE[generate_answer]
+    CLASSIFY -->|clarification| CLARIFY[request_clarification]
+
+    REWRITE --> RETRIEVE[hybrid_retrieve]
+    RETRIEVE --> RERANK[rerank_documents]
+    RERANK --> GRADE[grade_context]
+    GRADE -->|Enough evidence| GENERATE
+    GRADE -->|Not enough and retrieval budget remains| REWRITE
+    GRADE -->|No evidence or retry budget exhausted| ABSTAIN[abstain_response]
+
+    WEB --> GENERATE
+    CALC --> GENERATE
+    STOCK --> GENERATE
+    GENERATE --> VERIFY[verify_grounding]
+    VERIFY -->|Valid answer and citations| FINAL[finalize_response]
+    VERIFY -->|Fresh evidence requested and budget remains| REWRITE
+    VERIFY -->|Answer repair budget remains| GENERATE
+    VERIFY -->|Could not verify safely| ABSTAIN
+    CLARIFY --> FINAL
+    ABSTAIN --> FINAL
 ```
+
+`classify_intent` is the entry point for every turn. It chooses one route from server-validated structured output, then applies deterministic safeguards so an explicit authorized document selection cannot be bypassed by a generic route. The diagram shows conditional edges: general chat skips retrieval, and a clear standalone document question can pass through `rewrite_query` without making a rewrite-model call.
+
+### Hybrid retrieval flow
+
+```mermaid
+flowchart LR
+    Q[Authorized query and selected document IDs] --> D[Dense semantic search]
+    Q --> S[Sparse keyword search]
+    D -->|ranked chunks and metadata| F[Reciprocal Rank Fusion]
+    S -->|ranked chunks and metadata| F
+    F -->|deduplicated candidates| X[Optional cross-encoder]
+    X --> G[Context relevance grading]
+    G -->|accepted evidence| A[Answer generation]
+    G -->|insufficient| RW[Rewrite and bounded retrieval retry]
+    RW --> D
+    RW --> S
+```
+
+Dense and sparse branches use the same owner, conversation, ready-document, and user-selection filters. The sparse path uses deterministic hashed BM25-compatible tokens (not a learned sparse model); Qdrant applies IDF weighting. RRF combines ranks instead of comparing scores from different retrievers. Duplicate passages are removed before optional cross-encoder scoring. On the current Render configuration the local cross-encoder is disabled for memory safety, so the fused RRF order is used there.
+
+### What each graph node does
+
+| Node | Role in one sentence |
+| --- | --- |
+| `classify_intent` | Checks the authenticated conversation's ready documents and selects document, resume, web, calculator, stock, general, or clarification route. |
+| `rewrite_query` | Resolves references in conversational follow-ups or produces a materially different query after an insufficient-evidence retry; otherwise keeps the original question. |
+| `hybrid_retrieve` | Searches Qdrant dense and sparse vectors with authorized scope, or selects local resume passages for the resume route. |
+| `rerank_documents` | Optionally scores fused document candidates with the configured cross-encoder and carries source metadata through unchanged. |
+| `grade_context` | Decides whether retrieved passages contain enough information and either continues, retries retrieval within budget, or abstains. |
+| `execute_web_search` | Builds and validates a Tavily query, then keeps returned evidence attached to its source URLs. |
+| `execute_calculator` | Validates finite operands and an allowed arithmetic operation before computing the result. |
+| `execute_stock_lookup` | Validates a stock symbol and checks the provider quote before creating sourced output. |
+| `generate_answer` | Produces a direct answer or a source-grounded answer with citation markers, depending on route and evidence. |
+| `verify_grounding` | Validates citation indices and evidence support, then routes to finalization, a bounded repair/retrieval path, or abstention. |
+| `request_clarification` | Asks one focused question when the request lacks an essential subject. |
+| `abstain_response` | Explains that available evidence or a required tool could not support a safe answer. |
+| `finalize_response` | Saves the user-visible answer and exact evidence snapshot for history, sources, and evaluation. |
+
+The graph has independent retrieval and generation retry budgets (default two retries each, configurable up to five) and an execution deadline (default 120 seconds). Rate limits and provider errors are surfaced as errors; the graph does not fabricate a successful answer.
 
 ## How it works
 
