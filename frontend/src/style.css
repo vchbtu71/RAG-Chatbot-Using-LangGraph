@@ -35,10 +35,7 @@ html[data-theme] .suggestion-card:hover{background:var(--surface-hover);border-c
 html[data-theme] .icon-1{color:var(--theme-accent-2)}
 html[data-theme] .icon-2{color:var(--theme-accent)}
 html[data-theme] .assistant-avatar{background:#CDB77E;color:#22231E}
-.assistant-robot-icon{width:17px;height:17px;display:block;fill:none;stroke:#22231E;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
-.assistant-robot-icon>rect:not(.robot-visor){fill:#22231E;stroke:#22231E}
-.assistant-robot-icon .robot-visor{fill:#373831;stroke:none}
-.assistant-robot-icon .robot-eyes{fill:none;stroke:#CDB77E;stroke-width:1.5}
+.assistant-message-logo{display:flex;align-items:center;justify-content:center;gap:0;line-height:0}
 html[data-theme] .user-avatar{background:var(--surface-hover);color:var(--theme-accent)}
 html[data-theme] .message-content{color:var(--text-soft)}
 html[data-theme] .thinking>span{background:var(--theme-accent)}

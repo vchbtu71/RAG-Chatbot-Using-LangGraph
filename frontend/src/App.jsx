@@ -35,17 +35,6 @@ const suggestions = [
   { title: "Explain a concept", prompt: "Explain the main ideas in simple terms.", icon: Lightbulb },
 ];
 
-function AssistantRobotAvatar() {
-  return <svg className="assistant-robot-icon" viewBox="0 0 24 24" aria-label="ContextIQ assistant" role="img" focusable="false">
-    <path d="M12 5V3.6" />
-    <circle cx="12" cy="2.6" r="1" />
-    <rect x="5.5" y="6" width="13" height="14" rx="3.5" />
-    <rect className="robot-visor" x="8" y="9" width="8" height="5" rx="1.8" />
-    <path className="robot-eyes" d="M10.2 10.7v1.5m3.6-1.5v1.5" />
-    <path d="M3.9 10.5h1.6m13 0h1.6M8 17h8" />
-  </svg>;
-}
-
 const themes = [
   { id: "ember", name: "Ember Night", description: "Warm peach on black." },
   { id: "violet", name: "Violet", description: "Deep indigo with lavender light." },
@@ -573,7 +562,7 @@ function WorkspaceApp() {
               {messages.map((message, index) => (
                 <article className={`message-row ${message.role}`} key={`${index}-${message.role}`}>
                   <div className={`message-avatar ${message.role === "assistant" ? "assistant-avatar" : "user-avatar"}`}>
-                    {message.role === "assistant" ? <AssistantRobotAvatar /> : "V"}
+                    {message.role === "assistant" ? <ContextIQLogo className="assistant-message-logo" iconSize={22} showName={false} /> : "V"}
                   </div>
                   <div className="message-body">
                     <div className="message-author">{message.role === "assistant" ? "ContextIQ" : "You"}</div>
@@ -608,7 +597,7 @@ function WorkspaceApp() {
               ))}
               {busy && (
                 <article className="message-row assistant">
-                  <div className="message-avatar assistant-avatar"><AssistantRobotAvatar /></div>
+                  <div className="message-avatar assistant-avatar"><ContextIQLogo className="assistant-message-logo" iconSize={22} showName={false} /></div>
                   <div className="message-body"><div className="message-author">ContextIQ</div>{partial && <div className="message-content">{partial}</div>}{agentEvents.length > 0 && <details><summary>Agent activity</summary>{agentEvents.map((event, index) => <div key={index}>{String(event.node).replaceAll("_", " ")} · {event.status}{event.duration_ms != null ? ` · ${event.duration_ms} ms` : ""}</div>)}</details>}<div className="thinking" role="status"><span /><span /><span /><em>{activity}</em></div></div>
                 </article>
               )}

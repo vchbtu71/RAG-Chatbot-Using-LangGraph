@@ -118,7 +118,7 @@ describe("critical ContextIQ workspace journeys", () => {
 
   it("copies an assistant response using the clipboard", async () => {
     await openWorkspace({ messages: [{ role: "assistant", content: "A grounded answer.", answer_id: "answer-1", sources: [], grounding_valid: true }] });
-    expect(screen.getByRole("img", { name: "ContextIQ assistant" })).toBeInTheDocument();
+    expect(document.querySelector(".assistant-message-logo")).toBeInTheDocument();
     expect(screen.getByLabelText("Answer sources")).toHaveTextContent("No document sources used for this response.");
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
@@ -159,7 +159,7 @@ describe("critical ContextIQ workspace journeys", () => {
     const input = screen.getByRole("textbox", { name: "Message ContextIQ" });
     fireEvent.change(input, { target: { value: "Please explain this." } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-    expect(await screen.findByRole("img", { name: "ContextIQ assistant" })).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector(".assistant-message-logo")).toBeInTheDocument());
     fireEvent.click(await screen.findByRole("button", { name: "Stop response" }));
     await waitFor(() => expect(input).toHaveValue("Please explain this."));
     expect(document.querySelectorAll(".message-row.user")).toHaveLength(0);
