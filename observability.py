@@ -19,7 +19,7 @@ _LOCK = threading.Lock()
 _WORKER = None
 _COUNTERS = {"exported": 0, "export_errors": 0, "dropped": 0}
 NODES = set("classify_intent rewrite_query hybrid_retrieve rerank_documents grade_context execute_web_search execute_calculator execute_stock_lookup generate_answer verify_grounding finalize_response request_clarification abstain_response".split())
-SAFE = set("failed duration_ms selected_route intent retrieval_retry_count generation_retry_count retrieved_chunks model input_tokens output_tokens cost_usd termination_status request_id conversation_ref answer_ref generation_trace_id metric_count evaluation_status".split())
+SAFE = set("failed duration_ms parse_ms chunk_ms dense_prepare_ms sparse_embed_ms qdrant_upsert_ms chunk_count embedding_batches embedding_provider selected_route intent retrieval_retry_count generation_retry_count retrieved_chunks model input_tokens output_tokens cost_usd termination_status request_id conversation_ref answer_ref generation_trace_id metric_count evaluation_status".split())
 
 def safe_metadata(values):
     return {key: value for key, value in values.items() if key in SAFE and

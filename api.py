@@ -64,6 +64,9 @@ async def lifespan(app):
     _readiness_state = "initializing"
     try:
         initialize()
+        recovered_evaluations = evaluations.recover_interrupted_evaluations()
+        if recovered_evaluations:
+            LOG.warning("Marked %s interrupted evaluation task(s) failed and retryable.", recovered_evaluations)
         recovered = recover_interrupted_indexes()
         if recovered:
             LOG.warning("Marked %s interrupted document indexing task(s) retryable.", recovered)
@@ -973,25 +976,69 @@ def send(thread_id: str, body: ChatRequest, request: Request, uid=Depends(princi
         except Exception as exc:
             LOG.warning("Chat failed (%s)",type(exc).__name__)
             raise HTTPException(502,"Chat failed. Check the model provider and workspace services.") from None
-    events = queue.Queue()
+    events = queue.Queue(maxsize=128)
+    disconnected = threading.Event()
+
+    class StreamDisconnected(Exception):
+        pass
+
     def emit(kind,value):
-        events.put(json.dumps({"type":kind,"value":value})+"\n")
+        payload = json.dumps({"type":kind,"value":value})+"\n"
+        while not disconnected.is_set():
+            try:
+                events.put(payload, timeout=0.1)
+                return
+            except queue.Full:
+                continue
+
+    def listener(kind, value):
+        if disconnected.is_set():
+            raise StreamDisconnected()
+        emit(kind, value)
+        if disconnected.is_set():
+            raise StreamDisconnected()
+
     def produce():
         try:
-            emit("answer",run_turn(uid,thread_id,body,emit,request.state.request_id))
+            emit("answer",run_turn(uid,thread_id,body,listener,request.state.request_id))
         except TimeoutError:
             emit("error","Chat timed out. Please try again.")
         except RateLimitError:
             emit("error","The model provider is busy. Please try again shortly.")
+        except StreamDisconnected:
+            pass
         except Exception as exc:
             LOG.warning("Chat failed (%s)",type(exc).__name__)
             detail=exc.detail if isinstance(exc,HTTPException) else None
             message=detail if isinstance(detail,str) else detail.get("message") if isinstance(detail,dict) else None
             emit("error",message or "Chat failed. Check the model provider and workspace services.")
         finally:
-            events.put(None)
+            while not disconnected.is_set():
+                try:
+                    events.put(None, timeout=0.1)
+                    break
+                except queue.Full:
+                    continue
+
+    async def stream_events():
+        try:
+            while True:
+                if await request.is_disconnected():
+                    disconnected.set()
+                    return
+                try:
+                    item = events.get_nowait()
+                except queue.Empty:
+                    await asyncio.sleep(0.05)
+                    continue
+                if item is None:
+                    return
+                yield item
+        finally:
+            disconnected.set()
+
     threading.Thread(target=produce,daemon=True).start()
-    return StreamingResponse(iter(events.get,None),media_type="application/x-ndjson",
+    return StreamingResponse(stream_events(),media_type="application/x-ndjson",
                              headers={"Cache-Control":"no-store","X-Accel-Buffering":"no"})
 
 

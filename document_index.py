@@ -268,8 +268,11 @@ def embed_passages(texts):
 
 
 def embedding_batch_size():
-    """Bounded local inference batch. Low-memory mode intentionally defaults to 1."""
-    default = 1 if low_memory_embedding() else 16
+    """Bound local inference memory while batching remote Qdrant inference calls."""
+    # Render's low-memory setting protects the web worker's local ONNX runtime.
+    # Qdrant Cloud performs dense inference remotely, so sending a batch avoids
+    # one network round-trip per passage without increasing local model memory.
+    default = 16 if EMBEDDING_PROVIDER == "qdrant_cloud" else (1 if low_memory_embedding() else 16)
     try:
         size = int(os.getenv("EMBEDDING_BATCH_SIZE", str(default)))
     except ValueError:
@@ -417,10 +420,10 @@ def remove_vectors(user_id, thread, doc_id):
 
 def index_document(doc_id):
     ingestion_started = time.perf_counter()
-    parse_ms = embed_ms = qdrant_ms = 0.0
+    parse_ms = chunk_ms = dense_prepare_ms = sparse_embed_ms = qdrant_upsert_ms = 0.0
     batch_count = total_chunks = 0
     with db() as conn:
-        row = conn.execute("""UPDATE docs SET status='indexing',created=? WHERE id=? AND status='queued'
+        row = conn.execute("""UPDATE docs SET status='indexing',created=?,pages=0,chunks=0 WHERE id=? AND status='queued'
                               RETURNING thread,filename,original,created""", (time.time(),doc_id)).fetchone()
     if not row:
         return
@@ -449,16 +452,19 @@ def index_document(doc_id):
         batch = []
         total_pages = 0
         total_chunks = 0
+        indexed_chunks = 0
         page_sections = pdf_page_sections(data, filename)
 
         def upsert_batch(items, offset):
-            nonlocal embed_ms, qdrant_ms, batch_count
+            nonlocal dense_prepare_ms, sparse_embed_ms, qdrant_upsert_ms, batch_count, indexed_chunks
             ensure_active()
             batch_count += 1
-            embedding_started = time.perf_counter()
+            dense_started = time.perf_counter()
             embeddings = embed_passages([chunk.page_content for _, chunk in items])
+            dense_prepare_ms += (time.perf_counter()-dense_started)*1000
+            sparse_started = time.perf_counter()
             sparse_embeddings = sparse_model().embed([chunk.page_content for _, chunk in items])
-            embed_ms += (time.perf_counter()-embedding_started)*1000
+            sparse_embed_ms += (time.perf_counter()-sparse_started)*1000
             points = [
                 models.PointStruct(id=str(uuid5(UUID(doc_id), str(offset+i))),
                     vector={"dense":vec if EMBEDDING_PROVIDER == "qdrant_cloud" else values_list(vec),
@@ -473,19 +479,31 @@ def index_document(doc_id):
                 for i,((_,chunk),vec,sparse) in enumerate(zip(items,embeddings,sparse_embeddings,strict=True))]
             upsert_started = time.perf_counter()
             client.upsert(COLLECTION, points, wait=True)
-            qdrant_ms += (time.perf_counter()-upsert_started)*1000
+            qdrant_upsert_ms += (time.perf_counter()-upsert_started)*1000
             ensure_active()
             with db() as conn:
                 conn.executemany("INSERT INTO passages(body,doc,thread,page) VALUES (?,?,?,?)",
                                  [(chunk.page_content,doc_id,thread,page) for page,chunk in items])
+                indexed_chunks += len(items)
+                conn.execute("UPDATE docs SET pages=?,chunks=? WHERE id=? AND status='indexing'",
+                             (items[-1][0],indexed_chunks,doc_id))
 
-        parse_started = time.perf_counter()
-        for total_pages, body in enumerate(parse(data, filename), 1):
+        page_iterator = iter(parse(data, filename))
+        while True:
+            page_started = time.perf_counter()
+            try:
+                body = next(page_iterator)
+            except StopIteration:
+                break
+            parse_ms += (time.perf_counter()-page_started)*1000
+            total_pages += 1
             ensure_active()
-            parse_ms = (time.perf_counter()-parse_started)*1000
             page_document = Document(page_content=body, metadata={"page":total_pages,
                                       "section":page_sections.get(total_pages)})
-            for chunk in splitter.split_documents([page_document]):
+            chunk_started = time.perf_counter()
+            page_chunks = splitter.split_documents([page_document])
+            chunk_ms += (time.perf_counter()-chunk_started)*1000
+            for chunk in page_chunks:
                 total_chunks += 1
                 if total_chunks > 10000:
                     raise ValueError("Document exceeds 10,000 chunks.")
@@ -493,6 +511,9 @@ def index_document(doc_id):
                 if len(batch) >= batch_limit:
                     upsert_batch(batch, total_chunks-len(batch))
                     batch.clear()
+            with db() as conn:
+                conn.execute("UPDATE docs SET pages=?,chunks=? WHERE id=? AND status='indexing'",
+                             (total_pages,indexed_chunks,doc_id))
         if batch:
             upsert_batch(batch, total_chunks-len(batch))
         if not total_chunks:
@@ -505,7 +526,9 @@ def index_document(doc_id):
             raise IndexCancelled()
         from observability import operational
         operational("document_ingestion", duration_ms=round((time.perf_counter()-ingestion_started)*1000),
-                    parse_ms=round(parse_ms), embedding_ms=round(embed_ms), qdrant_ms=round(qdrant_ms),
+                    parse_ms=round(parse_ms), chunk_ms=round(chunk_ms),
+                    dense_prepare_ms=round(dense_prepare_ms), sparse_embed_ms=round(sparse_embed_ms),
+                    qdrant_upsert_ms=round(qdrant_upsert_ms), embedding_provider=EMBEDDING_PROVIDER,
                     chunk_count=total_chunks, embedding_batches=batch_count)
     except Exception as exc:
         if isinstance(exc, IndexCancelled):
@@ -519,6 +542,7 @@ def index_document(doc_id):
                 LOG.warning("Partial vector cleanup failed (%s)", type(cleanup_exc).__name__)
         with db() as conn:
             conn.execute("DELETE FROM passages WHERE doc=?", (doc_id,))
+            conn.execute("UPDATE docs SET pages=0,chunks=0 WHERE id=?", (doc_id,))
             if isinstance(exc, IndexCancelled):
                 conn.execute("DELETE FROM docs WHERE id=? AND status='cancel_requested'",(doc_id,))
             else:
@@ -529,13 +553,15 @@ def index_document(doc_id):
 
 
 def recover_interrupted_indexes():
-    """Mark in-process indexing tasks as retryable after a web-worker restart."""
+    """Recover old in-process tasks without interrupting another live web worker."""
     if os.getenv("REDIS_URL"):
         return 0
+    now = time.time()
     with db() as conn:
         changed = conn.execute("""UPDATE docs SET status='failed',
             error='Indexing was interrupted by a server restart. Retry this document.'
-            WHERE status IN ('queued','indexing')""").rowcount
+            WHERE (status='queued' AND created<?) OR (status='indexing' AND created<?)""",
+            (now-300, now-1800)).rowcount
     return changed
 
 

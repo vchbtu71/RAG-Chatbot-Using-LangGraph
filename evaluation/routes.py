@@ -77,7 +77,7 @@ def _run_view(run: Any) -> EvaluationRunResponse:
         reference_available=None,
         created_at=run.created_at,
         updated_at=run.updated_at,
-        error=None,
+        error=run.error,
     )
 
 

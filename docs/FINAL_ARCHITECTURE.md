@@ -59,7 +59,7 @@ Parsing details and OCR limitations: [OCR_AND_RETRY.md](OCR_AND_RETRY.md).
 4. Document search runs dense and sparse Qdrant branches, then Reciprocal Rank Fusion deduplicates and combines rank positions. The local cross-encoder can reorder candidates; Render currently sets `RETRIEVAL_RERANKER=none` for resource safety. Reranking errors retain RRF order.
 5. `grade_context` checks whether evidence is sufficient. Insufficient evidence can trigger bounded rewrite/retrieval retries, then abstention. Tool routes validate structured arguments and invoke only their allowed tool.
 6. `generate_answer` receives the user question and exact authorized evidence/tool results. `verify_grounding` validates structured citation IDs against retrieved evidence and checks grounding. Invalid drafts can cause a bounded repair/fresh-evidence attempt; when no supported response remains, the graph abstains.
-7. Finalization saves the answer in the per-thread checkpointer and saves answer snapshots with exact contexts/metadata for citations and evaluation. HTTP NDJSON emits factual node/activity events and a final answer object; it does not stream private reasoning. Client disconnect cancellation has not been verified.
+7. Finalization saves the answer in the per-thread checkpointer and saves answer snapshots with exact contexts/metadata for citations and evaluation. HTTP NDJSON emits factual node/activity events and a final answer object; it does not stream private reasoning. A disconnected stream stops accepting events and signals graph cancellation at the next progress callback; an in-flight provider request may finish first.
 
 ## Evaluation and observability architecture
 

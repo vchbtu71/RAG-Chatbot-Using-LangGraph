@@ -27,6 +27,12 @@ class EmbeddingBatchTests(unittest.TestCase):
             os.environ.pop("EMBEDDING_BATCH_SIZE", None)
             self.assertEqual(di.embedding_batch_size(), 1)
 
+    def test_cloud_inference_batches_when_worker_is_low_memory(self):
+        with patch.dict(os.environ, {"EMBEDDING_LOW_MEMORY":"true"}, clear=False), \
+             patch("document_index.EMBEDDING_PROVIDER", "qdrant_cloud"):
+            os.environ.pop("EMBEDDING_BATCH_SIZE", None)
+            self.assertEqual(di.embedding_batch_size(), 16)
+
     def test_invalid_batch_is_rejected(self):
         with patch.dict(os.environ, {"EMBEDDING_BATCH_SIZE":"3"}):
             with self.assertRaises(ValueError): di.embedding_batch_size()

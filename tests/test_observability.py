@@ -48,6 +48,20 @@ class ObservabilityTests(unittest.TestCase):
     def test_metadata_uses_allowlist(self):
         self.assertEqual(safe_metadata({'authorization':'bearer secret','content':'private','input_tokens':10}),{'input_tokens':10})
 
+    def test_ingestion_stage_timings_are_visible_without_document_content(self):
+        metadata = safe_metadata({
+            'parse_ms': 12, 'chunk_ms': 3, 'dense_prepare_ms': 44,
+            'sparse_embed_ms': 2, 'qdrant_upsert_ms': 90,
+            'chunk_count': 16, 'embedding_batches': 1,
+            'embedding_provider': 'qdrant_cloud', 'content': 'private text',
+        })
+        self.assertEqual(metadata, {
+            'parse_ms': 12, 'chunk_ms': 3, 'dense_prepare_ms': 44,
+            'sparse_embed_ms': 2, 'qdrant_upsert_ms': 90,
+            'chunk_count': 16, 'embedding_batches': 1,
+            'embedding_provider': 'qdrant_cloud',
+        })
+
     def test_export_error_diagnostics_hide_error_contents(self):
         private = RuntimeError('Bearer secret and private document')
         http_error = RuntimeError('private response body')

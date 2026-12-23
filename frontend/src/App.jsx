@@ -736,8 +736,11 @@ function WorkspaceApp() {
           {uploadItems.map((item, index) => {
             const doc = docs.find(entry => entry.id === item.docId) || docs.find(entry => entry.filename === item.name);
             const stage = item.status === "failed" || doc?.status === "failed" ? "Failed" : item.status === "ready" || doc?.status === "ready" ? "Ready" : item.status === "uploading" ? "Uploading" : item.status === "indexing" || doc?.status === "indexing" ? "Indexing" : item.status === "queued" || doc?.status === "queued" ? "Queued" : "Accepted; checking status";
+            const progress = stage === "Indexing" && doc
+              ? (doc.pages || doc.chunks ? ` - ${doc.pages} pages read - ${doc.chunks} passages indexed` : " - reading document")
+              : "";
             return <article className="processing-card" role="status" key={item.name+index}>
-              <div className="processing-head"><FileText size={20}/><div><strong>{item.name}</strong><span>{(item.size/1024/1024).toFixed(2)} MB · {stage}</span></div>
+              <div className="processing-head"><FileText size={20}/><div><strong>{item.name}</strong><span>{(item.size/1024/1024).toFixed(2)} MB · {stage}{progress}</span></div>
                 {stage === "Failed" && doc?.id && (doc.original_available === false
                   ? <button type="button" onClick={() => chooseReplacement(doc.id)}>Re-upload</button>
                   : <button type="button" onClick={() => retryDoc(doc.id)}>Retry</button>)}

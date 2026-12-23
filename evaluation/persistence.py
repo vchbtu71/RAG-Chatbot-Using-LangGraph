@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -269,6 +269,7 @@ def create_or_get_active_evaluation_run(
     """Atomically reuse a pending/running answer evaluation instead of queuing a duplicate."""
     initialize_evaluation_store()
     with _connection(write=True) as connection:
+        _expire_stale_evaluations(connection)
         row = connection.execute(
             """SELECT * FROM evaluation_runs
                WHERE answer_id = ? AND conversation_id = ? AND status IN ('pending', 'running')
@@ -294,6 +295,25 @@ def create_or_get_active_evaluation_run(
             (run.evaluation_id, answer_id, conversation_id, run.status, now.isoformat(), now.isoformat()),
         )
         return run, True
+
+
+def recover_interrupted_evaluations() -> int:
+    """Fail stale in-process evaluations so a later request can start a fresh run."""
+    initialize_evaluation_store()
+    with _connection(write=True) as connection:
+        return _expire_stale_evaluations(connection)
+
+
+def _expire_stale_evaluations(connection: sqlite3.Connection) -> int:
+    now = datetime.now(timezone.utc)
+    pending_cutoff = (now - timedelta(minutes=2)).isoformat()
+    running_cutoff = (now - timedelta(minutes=45)).isoformat()
+    return connection.execute(
+        """UPDATE evaluation_runs SET status='failed', updated_at=?,
+           error='Evaluation was interrupted. Start a new evaluation to retry.'
+           WHERE (status='pending' AND updated_at<?) OR (status='running' AND updated_at<?)""",
+        (now.isoformat(), pending_cutoff, running_cutoff),
+    ).rowcount
 
 
 def update_evaluation_run(

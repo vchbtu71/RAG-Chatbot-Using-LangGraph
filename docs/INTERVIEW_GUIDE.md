@@ -74,7 +74,7 @@ This guide describes the repository as implemented and locally verified on Decem
 
 **How does document isolation work?** The API resolves the authenticated owner and thread before retrieval, preview, deletion or evaluation; Qdrant filters are defense in depth. Tests cover cross-user boundaries, but external deployment must still be checked with two sessions.
 
-**How does streaming work?** The message endpoint can emit NDJSON factual execution events and a final answer. It is the implemented protocol; disconnect cancellation and long-lived process behavior require manual infrastructure verification.
+**How does streaming work?** The message endpoint emits NDJSON factual execution events and a final answer. On disconnect it stops buffering events and signals the graph to stop at its next progress callback; an in-flight provider request may finish first.
 
 **Why not cache answers globally?** Answers can expose private evidence and vary by selected documents and configuration. Any cache must include authorization and document/configuration versions; avoid shared private-answer caching.
 
