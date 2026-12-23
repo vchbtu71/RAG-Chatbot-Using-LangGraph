@@ -299,6 +299,7 @@ def classify_intent(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
     if requested_scope is not None:
         requested = set(requested_scope)
         ready_docs = [item for item in ready_docs if item["id"] in requested]
+    requested_document_count = len(requested_scope) if isinstance(requested_scope, (list, tuple)) else 0
     turns = history(state)
     fallback = _heuristic_route(question, ready_docs, turns[:-1])
     clarification = ""
@@ -336,6 +337,8 @@ def classify_intent(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
     return {
         "original_query": question, "rewritten_query": question, "intent": selected,
         "selected_route": selected, "authorized_document_scope": [d["id"] for d in ready_docs],
+        "ready_document_count": len(ready_docs), "requested_document_count": requested_document_count,
+        "document_scope_explicit": requested_scope is not None,
         "retrieved_documents": [], "reranked_documents": [], "evidence": [],
         "context_relevance": "not_checked", "generated_answer": "", "citation_ids": [],
         "grounding_valid": False, "retrieval_retry_count": 0, "generation_retry_count": 0,

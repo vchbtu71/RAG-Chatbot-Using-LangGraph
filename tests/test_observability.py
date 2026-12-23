@@ -16,6 +16,8 @@ class ObservabilityTests(unittest.TestCase):
             trace.on_llm_end(SimpleNamespace(llm_output={'token_usage':{'prompt_tokens':12,'completion_tokens':3}}, generations=['PRIVATE answer']),run_id='llm-id')
             trace.node({'node':'generate_answer','status':'completed','duration_ms':5})
             trace.finish({'selected_route':'documents','termination_status':'completed','evidence':[{'content':'PRIVATE document'}],
+                          'authorized_document_scope':['PRIVATE DOCUMENT ID'], 'ready_document_count':1,
+                          'requested_document_count':1, 'document_scope_explicit':True,
                           'retrieval_counts':{'dense':0,'sparse':0,'rrf':0,'candidates':0,'text_fallback':2,
                                               'reranked':2,'context_candidates':2,'context_accepted':0,
                                               'private':'SECRET'}}, input_tokens=12)
@@ -29,7 +31,10 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(execution['retrieval_fallback'],2)
         self.assertEqual(execution['retrieval_context_candidates'],2)
         self.assertEqual(execution['retrieval_context_accepted'],0)
+        self.assertEqual(execution['authorized_document_count'],1)
+        self.assertTrue(execution['document_scope_explicit'])
         self.assertNotIn('private',execution)
+        self.assertNotIn('PRIVATE DOCUMENT ID',serialized)
 
     def test_tool_failure_and_retries_are_recorded_without_error_text(self):
         calls=[]
