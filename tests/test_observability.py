@@ -19,7 +19,7 @@ class ObservabilityTests(unittest.TestCase):
                           'authorized_document_scope':['PRIVATE DOCUMENT ID'], 'ready_document_count':1,
                           'requested_document_count':1, 'document_scope_explicit':True,
                           'retrieval_counts':{'dense':0,'sparse':0,'rrf':0,'candidates':0,'text_fallback':2,
-                                              'reranked':2,'context_candidates':2,'context_accepted':0,
+                                              'passage_rows':30,'reranked':2,'context_candidates':2,'context_accepted':0,
                                               'private':'SECRET'}}, input_tokens=12)
         serialized=json.dumps(calls,default=str)
         for private in ['SECRET prompt','PRIVATE answer','PRIVATE document','private-conversation']:
@@ -31,6 +31,7 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(execution['retrieval_fallback'],2)
         self.assertEqual(execution['retrieval_context_candidates'],2)
         self.assertEqual(execution['retrieval_context_accepted'],0)
+        self.assertEqual(execution['retrieval_passage_rows'],30)
         self.assertEqual(execution['authorized_document_count'],1)
         self.assertTrue(execution['document_scope_explicit'])
         self.assertNotIn('private',execution)

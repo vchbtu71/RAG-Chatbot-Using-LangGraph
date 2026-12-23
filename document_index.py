@@ -581,7 +581,7 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
     names = {d["id"]:d["filename"] for d in docs}
     if not names:
         if diagnostics:
-            diagnostics({"dense":0,"sparse":0,"rrf":0,"candidates":0,"retrieved":0,"text_fallback":0})
+            diagnostics({"dense":0,"sparse":0,"rrf":0,"candidates":0,"retrieved":0,"text_fallback":0,"passage_rows":0})
         return []
     hybrid_names={d["id"]:d["filename"] for d in docs
                   if d["vector_version"]>=VECTOR_VERSION and d["embedding_model"]==DENSE}
@@ -649,10 +649,19 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
         fused = reciprocal_rank_fusion(dense_results,sparse_results,config["rrf_k"],
             extra_branches=[legacy_dense_results,legacy_sparse_results])
     text_fallback_results=[]
+    passage_rows=0
     if not fused and names:
         # SQL retains each ready document's extracted passage text. If Qdrant
         # returns no candidates, use that authorized text index as a final
         # retrieval leg so missing or stale vector points do not hide a file.
+        if postgres_enabled():
+            passage_row=rows("SELECT COUNT(*) AS count FROM passages WHERE thread=? AND doc = ANY(?)",
+                             (thread,list(names)))
+        else:
+            placeholders=",".join("?" for _ in names)
+            passage_row=rows(f"SELECT COUNT(*) AS count FROM passages WHERE thread=? AND doc IN ({placeholders})",
+                             (thread,*names))
+        passage_rows=int(passage_row[0]["count"]) if passage_row else 0
         text_fallback_results=lexical_legacy(query,thread,user_id,names,config["sparse_k"])
         if not text_fallback_results:
             text_fallback_results=selected_text_fallback(thread,user_id,names,config["final_k"])
@@ -692,7 +701,7 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
     retrieved_count=min(len(fused),result_limit)
     retrieval_counts={"dense":dense_count,"sparse":sparse_count,"rrf":rrf_count,
                       "candidates":candidate_count,"retrieved":retrieved_count,
-                      "text_fallback":len(text_fallback_results)}
+                      "text_fallback":len(text_fallback_results),"passage_rows":passage_rows}
     result = [{"content":item["body"],"metadata":{
         "document_id":item["doc"],"chunk_id":item["chunk_id"],"source_file":item["filename"],
         "source_filename":item["filename"],"page":item["page"],"page_number":item["page"],

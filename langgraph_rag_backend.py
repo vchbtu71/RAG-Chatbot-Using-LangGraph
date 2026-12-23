@@ -387,7 +387,7 @@ def resume_evidence() -> list[dict[str, Any]]:
 def hybrid_retrieve(state: ChatState, config: RunnableConfig) -> dict[str, Any]:
     progress(config, "activity", "Searching authorized documents")
     route = state.get("selected_route")
-    counts={"dense":0,"sparse":0,"rrf":0,"candidates":0,"retrieved":0,"text_fallback":0}
+    counts={"dense":0,"sparse":0,"rrf":0,"candidates":0,"retrieved":0,"text_fallback":0,"passage_rows":0}
     def collect_counts(update):
         if isinstance(update,dict):
             counts.update({key:int(value) for key,value in update.items()
