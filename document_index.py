@@ -654,6 +654,8 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
         # returns no candidates, use that authorized text index as a final
         # retrieval leg so missing or stale vector points do not hide a file.
         text_fallback_results=lexical_legacy(query,thread,user_id,hybrid_names,config["sparse_k"])
+        if not text_fallback_results:
+            text_fallback_results=selected_text_fallback(thread,user_id,hybrid_names,config["final_k"])
         if text_fallback_results:
             fused=reciprocal_rank_fusion([],[],config["rrf_k"],extra_branches=[text_fallback_results])
     sparse_count=(0 if basic else len(sparse_results)+len(legacy_sparse_results))
@@ -877,6 +879,26 @@ def lexical_legacy(query,thread,user_id,names,limit):
             AND t.owner=? AND d.status='ready' AND d.id IN ({placeholders})
             ORDER BY bm25(passages) LIMIT ?""",
             (" OR ".join('"'+term+'"' for term in terms),thread,user_id,*names,limit))
+    return [{"doc":r["doc"],"page":int(r["page"]),"body":r["body"],"filename":r["filename"],
+             "chunk_id":hashlib.sha256((r["doc"]+":"+str(r["page"])+":"+r["body"]).encode()).hexdigest(),
+             "qdrant_score":1/(60+rank)} for rank,r in enumerate(found,1) if r["doc"] in names]
+
+
+def selected_text_fallback(thread,user_id,names,limit):
+    """Return a small, owner-scoped text sample from selected ready documents."""
+    if not names:
+        return []
+    if postgres_enabled():
+        found=rows("""SELECT p.body,p.doc,p.page,d.filename FROM passages p JOIN docs d ON d.id=p.doc
+            JOIN threads t ON t.id=d.thread WHERE t.owner=? AND d.thread=? AND p.thread=d.thread
+            AND d.status='ready' AND d.id = ANY(?) ORDER BY p.page,d.id,p.body LIMIT ?""",
+            (user_id,thread,list(names),limit))
+    else:
+        placeholders=",".join("?" for _ in names)
+        found=rows(f"""SELECT p.body,p.doc,p.page,d.filename FROM passages p JOIN docs d ON d.id=p.doc
+            JOIN threads t ON t.id=d.thread WHERE t.owner=? AND d.thread=? AND p.thread=d.thread
+            AND d.status='ready' AND d.id IN ({placeholders}) ORDER BY p.page,d.id,p.body LIMIT ?""",
+            (user_id,thread,*names,limit))
     return [{"doc":r["doc"],"page":int(r["page"]),"body":r["body"],"filename":r["filename"],
              "chunk_id":hashlib.sha256((r["doc"]+":"+str(r["page"])+":"+r["body"]).encode()).hexdigest(),
              "qdrant_score":1/(60+rank)} for rank,r in enumerate(found,1) if r["doc"] in names]

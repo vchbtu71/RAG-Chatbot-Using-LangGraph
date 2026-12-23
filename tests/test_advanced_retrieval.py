@@ -187,15 +187,15 @@ class AdvancedRetrievalTests(unittest.TestCase):
     def test_ready_document_text_is_used_when_hybrid_vectors_return_no_matches(self):
         with db() as conn:
             conn.execute("INSERT INTO passages(body,doc,thread,page) VALUES (?,'doc1','thread',2)",
-                         ("The ReachInbox architecture uses ULTRA-UNIQUE-731 for its campaign workflow.",))
+                         ("The platform coordinates campaigns through several connected services.",))
         self.qdrant.delete(document_index.COLLECTION,models.Filter(must=[
             models.FieldCondition(key="document_id",match=models.MatchAny(any=["doc1","doc2"]))
         ]))
         counts={}
-        result=search("thread","ULTRA-UNIQUE-731",user_id="owner",document_ids=["doc1"],
+        result=search("thread","how this reachinbox architecture work",user_id="owner",document_ids=["doc1"],
                       return_candidates=True,rerank=False,diagnostics=counts.update)
         self.assertEqual(len(result),1)
-        self.assertIn("ReachInbox architecture",result[0]["content"])
+        self.assertIn("connected services",result[0]["content"])
         self.assertEqual(result[0]["metadata"]["retrieval_pipeline"],"hybrid_text_fallback")
         self.assertEqual(counts["text_fallback"],1)
         self.assertEqual(counts["retrieved"],1)
