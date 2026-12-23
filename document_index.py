@@ -649,13 +649,13 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
         fused = reciprocal_rank_fusion(dense_results,sparse_results,config["rrf_k"],
             extra_branches=[legacy_dense_results,legacy_sparse_results])
     text_fallback_results=[]
-    if not fused and hybrid_names:
+    if not fused and names:
         # SQL retains each ready document's extracted passage text. If Qdrant
         # returns no candidates, use that authorized text index as a final
         # retrieval leg so missing or stale vector points do not hide a file.
-        text_fallback_results=lexical_legacy(query,thread,user_id,hybrid_names,config["sparse_k"])
+        text_fallback_results=lexical_legacy(query,thread,user_id,names,config["sparse_k"])
         if not text_fallback_results:
-            text_fallback_results=selected_text_fallback(thread,user_id,hybrid_names,config["final_k"])
+            text_fallback_results=selected_text_fallback(thread,user_id,names,config["final_k"])
         if text_fallback_results:
             fused=reciprocal_rank_fusion([],[],config["rrf_k"],extra_branches=[text_fallback_results])
     sparse_count=(0 if basic else len(sparse_results)+len(legacy_sparse_results))

@@ -186,6 +186,7 @@ class AdvancedRetrievalTests(unittest.TestCase):
 
     def test_ready_document_text_is_used_when_hybrid_vectors_return_no_matches(self):
         with db() as conn:
+            conn.execute("UPDATE docs SET embedding_model='BAAI/bge-base-en-v1.5' WHERE id='doc1'")
             conn.execute("INSERT INTO passages(body,doc,thread,page) VALUES (?,'doc1','thread',2)",
                          ("The platform coordinates campaigns through several connected services.",))
         self.qdrant.delete(document_index.COLLECTION,models.Filter(must=[

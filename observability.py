@@ -19,7 +19,7 @@ _LOCK = threading.Lock()
 _WORKER = None
 _COUNTERS = {"exported": 0, "export_errors": 0, "dropped": 0}
 NODES = set("classify_intent rewrite_query hybrid_retrieve rerank_documents grade_context execute_web_search execute_calculator execute_stock_lookup generate_answer verify_grounding finalize_response request_clarification abstain_response".split())
-SAFE = set("failed duration_ms parse_ms chunk_ms dense_prepare_ms sparse_embed_ms qdrant_upsert_ms chunk_count embedding_batches embedding_provider selected_route intent retrieval_retry_count generation_retry_count retrieved_chunks model input_tokens output_tokens cost_usd termination_status request_id conversation_ref answer_ref generation_trace_id metric_count evaluation_status".split())
+SAFE = set("failed duration_ms parse_ms chunk_ms dense_prepare_ms sparse_embed_ms qdrant_upsert_ms chunk_count embedding_batches embedding_provider selected_route intent retrieval_retry_count generation_retry_count retrieved_chunks retrieval_dense retrieval_sparse retrieval_rrf retrieval_candidates retrieval_fallback retrieval_reranked retrieval_context_candidates retrieval_context_accepted model input_tokens output_tokens cost_usd termination_status request_id conversation_ref answer_ref generation_trace_id metric_count evaluation_status".split())
 
 def safe_metadata(values):
     return {key: value for key, value in values.items() if key in SAFE and
@@ -136,11 +136,21 @@ class ExecutionTrace(BaseCallbackHandler):
 
     def finish(self, result=None, **values):
         result = result or {}
+        counts = result.get("retrieval_counts") or {}
+        retrieval_fields = {
+            "retrieval_dense": "dense", "retrieval_sparse": "sparse",
+            "retrieval_rrf": "rrf", "retrieval_candidates": "candidates",
+            "retrieval_fallback": "text_fallback", "retrieval_reranked": "reranked",
+            "retrieval_context_candidates": "context_candidates",
+            "retrieval_context_accepted": "context_accepted",
+        }
         metadata = safe_metadata({**self.metadata, "generation_trace_id": self.run_id, **values,
             "selected_route": result.get("selected_route"),
             "retrieval_retry_count": result.get("retrieval_retry_count", 0),
             "generation_retry_count": result.get("generation_retry_count", 0),
             "retrieved_chunks": len(result.get("evidence", [])),
+            **{field: counts[key] for field, key in retrieval_fields.items()
+               if isinstance(counts.get(key), (int, float))},
             "termination_status": result.get("termination_status", "failed")})
         self.end(self.run_id, metadata, bool(result.get("error_status")) or not result)
         operational("graph_execution", **metadata)

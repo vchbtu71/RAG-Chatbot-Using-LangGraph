@@ -15,13 +15,21 @@ class ObservabilityTests(unittest.TestCase):
             trace.on_chat_model_start({}, ['SECRET prompt'], run_id='llm-id')
             trace.on_llm_end(SimpleNamespace(llm_output={'token_usage':{'prompt_tokens':12,'completion_tokens':3}}, generations=['PRIVATE answer']),run_id='llm-id')
             trace.node({'node':'generate_answer','status':'completed','duration_ms':5})
-            trace.finish({'selected_route':'documents','termination_status':'completed','evidence':[{'content':'PRIVATE document'}]}, input_tokens=12)
+            trace.finish({'selected_route':'documents','termination_status':'completed','evidence':[{'content':'PRIVATE document'}],
+                          'retrieval_counts':{'dense':0,'sparse':0,'rrf':0,'candidates':0,'text_fallback':2,
+                                              'reranked':2,'context_candidates':2,'context_accepted':0,
+                                              'private':'SECRET'}}, input_tokens=12)
         serialized=json.dumps(calls,default=str)
         for private in ['SECRET prompt','PRIVATE answer','PRIVATE document','private-conversation']:
             self.assertNotIn(private,serialized)
         self.assertEqual(calls[1][1]['parent_run_id'],trace.run_id)
         self.assertEqual(calls[2][1]['parent_run_id'],calls[1][1]['id'])
         self.assertIn('input_tokens',serialized)
+        execution=calls[-1][1]['outputs']
+        self.assertEqual(execution['retrieval_fallback'],2)
+        self.assertEqual(execution['retrieval_context_candidates'],2)
+        self.assertEqual(execution['retrieval_context_accepted'],0)
+        self.assertNotIn('private',execution)
 
     def test_tool_failure_and_retries_are_recorded_without_error_text(self):
         calls=[]
