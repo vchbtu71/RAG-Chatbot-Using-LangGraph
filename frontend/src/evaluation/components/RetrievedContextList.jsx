@@ -13,7 +13,7 @@ export default function RetrievedContextList({ contexts = [], retrievalStatus, r
     insufficient_evidence: "Chunks were retrieved, but they did not provide enough evidence to answer.",
   }[retrievalStatus] || "No context chunks were captured for this answer.";
   const stageSummary = [
-    ["Dense", retrievalCounts.dense], ["Sparse", retrievalCounts.sparse],
+    ["Dense", retrievalCounts.dense], ["Sparse", retrievalCounts.sparse], ["Text fallback", retrievalCounts.text_fallback],
     ["RRF", retrievalCounts.rrf], ["Reranked", retrievalCounts.reranked],
     ["Evidence", retrievalCounts.context_accepted],
   ].filter(([, count]) => Number.isFinite(count));

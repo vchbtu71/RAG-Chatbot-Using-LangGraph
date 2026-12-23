@@ -581,7 +581,7 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
     names = {d["id"]:d["filename"] for d in docs}
     if not names:
         if diagnostics:
-            diagnostics({"dense":0,"sparse":0,"rrf":0,"candidates":0,"retrieved":0})
+            diagnostics({"dense":0,"sparse":0,"rrf":0,"candidates":0,"retrieved":0,"text_fallback":0})
         return []
     hybrid_names={d["id"]:d["filename"] for d in docs
                   if d["vector_version"]>=VECTOR_VERSION and d["embedding_model"]==DENSE}
@@ -648,6 +648,14 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
         legacy_sparse_results=lexical_legacy(query,thread,user_id,legacy_names,config["sparse_k"])
         fused = reciprocal_rank_fusion(dense_results,sparse_results,config["rrf_k"],
             extra_branches=[legacy_dense_results,legacy_sparse_results])
+    text_fallback_results=[]
+    if not fused and hybrid_names:
+        # SQL retains each ready document's extracted passage text. If Qdrant
+        # returns no candidates, use that authorized text index as a final
+        # retrieval leg so missing or stale vector points do not hide a file.
+        text_fallback_results=lexical_legacy(query,thread,user_id,hybrid_names,config["sparse_k"])
+        if text_fallback_results:
+            fused=reciprocal_rank_fusion([],[],config["rrf_k"],extra_branches=[text_fallback_results])
     sparse_count=(0 if basic else len(sparse_results)+len(legacy_sparse_results))
     rrf_count=len(fused)
     fused = fused[:config["candidates"] if not basic else config["final_k"]]
@@ -681,7 +689,8 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
     result_limit = config["candidates"] if return_candidates and not basic else config["final_k"]
     retrieved_count=min(len(fused),result_limit)
     retrieval_counts={"dense":dense_count,"sparse":sparse_count,"rrf":rrf_count,
-                      "candidates":candidate_count,"retrieved":retrieved_count}
+                      "candidates":candidate_count,"retrieved":retrieved_count,
+                      "text_fallback":len(text_fallback_results)}
     result = [{"content":item["body"],"metadata":{
         "document_id":item["doc"],"chunk_id":item["chunk_id"],"source_file":item["filename"],
         "source_filename":item["filename"],"page":item["page"],"page_number":item["page"],
@@ -690,7 +699,8 @@ def search(thread, question, expanded="", *, user_id, basic=False, rerank=None,
         "rrf_score":item["rrf_score"],"dense_rank":item.get("dense_rank"),
         "dense_score":item.get("dense_score"),"sparse_rank":item.get("sparse_rank"),
         "sparse_score":item.get("sparse_score"),"reranker_score":rerank_scores.get(item["chunk_id"]),
-        "retrieval_pipeline":"dense" if basic else ("hybrid_reranked" if rerank_scores else "hybrid_rrf"),
+        "retrieval_pipeline":"hybrid_text_fallback" if text_fallback_results else
+            "dense" if basic else "hybrid_reranked" if rerank_scores else "hybrid_rrf",
         "dense_latency_ms":round(dense_ms,3),"sparse_latency_ms":round(sparse_ms,3),
         "rerank_latency_ms":round(rerank_ms,3),"retrieval_latency_ms":round(total_ms,3),
         "embedding_model":DENSE,"embedding_dimension":EMBEDDING_DIMENSIONS[DENSE],
