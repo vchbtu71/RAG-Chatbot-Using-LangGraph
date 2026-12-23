@@ -135,6 +135,7 @@ def ocr(image):
 def parse(data, filename):
     from PIL import Image
     ext = Path(filename).suffix.lower()
+    extract_pdf_tables = os.getenv("PDF_TABLE_EXTRACTION", "false").strip().lower() in {"1", "true", "yes", "on"}
     if ext in {".docx", ".xlsx"}:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if sum(item.file_size for item in archive.infolist()) > 80 * 1024**2:
@@ -152,7 +153,11 @@ def parse(data, filename):
                         raise ValueError("PDF page exceeds the OCR pixel limit.")
                     pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
                     body = ocr(Image.open(io.BytesIO(pix.tobytes("png"))))
-                elif hasattr(page, "find_tables"):
+                # PyMuPDF table detection can dominate ingestion time on
+                # illustrated PDFs. Text extraction already preserves cell
+                # contents; run geometric table reconstruction only when an
+                # operator explicitly enables it for table-heavy documents.
+                elif extract_pdf_tables and hasattr(page, "find_tables"):
                     tables = page.find_tables().tables
                     body += "\n" + "\n".join(table.to_markdown() for table in tables)
                 yield body

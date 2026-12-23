@@ -211,7 +211,7 @@ The graph has independent retrieval and generation retry budgets (default two re
 
 1. The browser displays and prechecks separate file limits: PDFs up to 100 MiB and images up to 10 MiB. The API enforces the same configurable limits (`MAX_PDF_SIZE_MB`, `MAX_IMAGE_SIZE_MB`), checks received size and file content, then creates an owner-scoped document record. Asynchronous acceptance returns HTTP 202; exceeding a limit returns HTTP 413.
 2. FastAPI background tasks perform the default in-process dispatch. When Redis and a compatible worker are configured, the existing Celery path can dispatch indexing instead.
-3. Text PDFs use lightweight extraction. PyMuPDF handles PDF page text, outlines, and tables; existing readers support DOCX, XLSX, CSV, HTML, Markdown, and text. Images and pages requiring OCR use Tesseract when its executable and language data are installed.
+3. Text PDFs use lightweight extraction. PyMuPDF handles PDF page text and outlines; geometric table reconstruction is opt-in because it can make illustrated PDFs slow to index. Set `PDF_TABLE_EXTRACTION=true` for table-heavy PDFs when improved table layout is needed. Existing readers support DOCX, XLSX, CSV, HTML, Markdown, and text. Images and pages requiring OCR use Tesseract when its executable and language data are installed.
 4. Pages are chunked independently. Each passage keeps stable document/chunk identifiers, original page, filename, and available section metadata.
 5. Dense and sparse vectors are written as named Qdrant vectors. Low-memory mode retains conservative batch size 1. Failed indexing attempts clean up partial vector writes where possible.
 6. The document list exposes queued, indexing, ready, and failed states. Original PDFs and cited excerpts are fetched through authenticated conversation-scoped endpoints; no public file URL is issued.
@@ -302,6 +302,7 @@ Start from [.env.example](.env.example); never commit `.env` or provider credent
 | `REDIS_URL` | Optional Redis broker/cache; Celery execution also requires a running compatible worker. |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | Optional external trace export; disabled by default. |
 | `TESSERACT_CMD`, `TESSDATA_PREFIX`, `TESSERACT_LANG` | OCR executable and language configuration for the environment that runs indexing. |
+| `PDF_TABLE_EXTRACTION` | Set to `true` to reconstruct PDF tables geometrically; disabled by default for faster PDF parsing. |
 | `AGENT_MAX_RETRIEVAL_RETRIES`, `AGENT_MAX_GENERATION_RETRIES`, `AGENT_EXECUTION_TIMEOUT_SECONDS` | Bounded graph retry and turn deadline controls. |
 
 See [production backend notes](docs/PRODUCTION_BACKEND.md), [OCR and retry behavior](docs/OCR_AND_RETRY.md), and [observability configuration](docs/OBSERVABILITY.md) for operational detail.

@@ -44,6 +44,16 @@ class DocumentOcrTests(unittest.TestCase):
         with patch("document_index.ocr", side_effect=AssertionError("OCR must not run for text pages")):
             self.assertIn("Normal searchable page", list(document_index.parse(data, "normal.pdf"))[0])
 
+    def test_pdf_table_reconstruction_is_opt_in(self):
+        with pymupdf.open() as pdf:
+            page = pdf.new_page()
+            page.insert_text((50, 50), "Normal searchable page")
+            data = pdf.tobytes()
+        with patch.dict(os.environ, {"PDF_TABLE_EXTRACTION": "false"}), patch.object(
+            pymupdf.Page, "find_tables", side_effect=AssertionError("table detection must be opt in")
+        ):
+            self.assertIn("Normal searchable page", list(document_index.parse(data, "normal.pdf"))[0])
+
     def test_configured_windows_executable_and_language_data_are_used(self):
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / "Tesseract OCR" / "tesseract.exe"
